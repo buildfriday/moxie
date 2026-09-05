@@ -11,7 +11,7 @@
 // Input: JSON on stdin from Claude Code (context_window.used_percentage, etc.)
 // Output: Single-line ANSI status bar
 
-import { readFileSync, writeFileSync, existsSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, renameSync } from 'fs';
 import { join } from 'path';
 import { homedir, tmpdir } from 'os';
 import { execSync } from 'child_process';
@@ -76,6 +76,42 @@ if (inputJson?.cost?.total_duration_ms != null) {
   sessionMs = Number(inputJson.cost.total_duration_ms);
 }
 const sessionMin = Math.floor(sessionMs / 60000);
+
+// --- Rate-limit headroom -> D:/chatter/state/rate-limits/<slot>.json ---
+// Friday's launcher (`dispatch`) picks which Max subscription a new session runs on by
+// headroom, and headroom is only visible from inside a session that has already talked to
+// the API: the two long-lived setup-token slots get HTTP 403 on the usage endpoint. So
+// every pane leaves its own numbers on disk for the next launch to read. `rate_limits` is
+// absent until the first API response of a session, and a render with no numbers must NOT
+// blank out numbers an earlier render already wrote — it leaves the file alone instead, so
+// the file's `at` ages honestly and the reader's staleness rule can do its job.
+const RATE_LIMIT_DIR = 'D:/chatter/state/rate-limits';
+const tokenSlot = process.env.FRIDAY_TOKEN_SLOT || 'login';
+const fiveHour = inputJson?.rate_limits?.five_hour ?? null;
+const sevenDay = inputJson?.rate_limits?.seven_day ?? null;
+const fiveHourPct = typeof fiveHour?.used_percentage === 'number' ? Math.round(fiveHour.used_percentage) : null;
+
+try {
+  const rlFile = join(RATE_LIMIT_DIR, `${tokenSlot}.json`);
+  let skipWrite = false;
+  if (fiveHour == null) {
+    try { skipWrite = typeof JSON.parse(readFileSync(rlFile, 'utf8'))?.five_hour?.used_percentage === 'number'; } catch {}
+  }
+  if (!skipWrite) {
+    mkdirSync(RATE_LIMIT_DIR, { recursive: true });
+    const tmp = `${rlFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({
+      slot: tokenSlot,
+      session_id: inputJson?.session_id ?? null,
+      five_hour: fiveHour,
+      seven_day: sevenDay,
+      context_pct: contextPct,
+      at: new Date().toISOString(),
+    }, null, 2) + '\n');
+    renameSync(tmp, rlFile); // atomic on NTFS — a half-written file would read as unknown headroom
+  }
+} catch { /* the status bar never fails over telemetry */ }
+
 
 // --- Bridge mode (--bridge) ---
 const bridgeMode = process.argv.includes('--bridge');
@@ -272,6 +308,10 @@ if (totem) {
 }
 
 parts.push(`${bar} ${C.Reset}${contextPct}%`);
+if (fiveHourPct != null) {
+  parts.push(bullet);
+  parts.push(`${fiveHourPct >= 80 ? C.BarHigh : fiveHourPct >= 60 ? C.BarMid : C.Dim}5h ${fiveHourPct}%${C.Reset}`);
+}
 parts.push(bullet);
 parts.push(`${C.Primary}${gitInfo.branch}${C.Reset}`);
 
