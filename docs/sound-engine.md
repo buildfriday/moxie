@@ -10,7 +10,7 @@ Moxie's sound engine plays audio on Claude Code lifecycle events (session start,
 Hook fires (Claude Code lifecycle event)
     |
     v
-curl --connect-timeout 0.1 localhost:17380/play/Stop
+curl --connect-timeout 0.1 127.0.0.1:17380/play/Stop
     |
  +--+--+
  | up? |
@@ -42,14 +42,14 @@ Claude Code runs hook commands through the platform's shell. On Windows, the inv
 
 **Windows:**
 ```
-cmd.exe /d /q /c "if not defined MOXIE_SILENT (curl.exe -s --connect-timeout 0.1 http://localhost:17380/play/Stop || node "C:/Users/chris/.moxie/sounds/daemon.js" Stop)"
+cmd.exe /d /q /c "if not defined MOXIE_SILENT (curl.exe -s --connect-timeout 0.1 http://127.0.0.1:17380/play/Stop || node "C:/Users/chris/.moxie/sounds/daemon.js" Stop)"
 ```
 
-The `cmd.exe` wrapper ensures the inner command always runs in cmd.exe context regardless of the parent shell (bash, PowerShell, etc.). `curl.exe` avoids PowerShell's `curl` alias (`Invoke-WebRequest`). `/d` disables AutoRun, `/q` suppresses echo.
+The URL is `127.0.0.1`, not `localhost`: the daemon binds IPv4 only, and on Windows `localhost` tries `::1` first, which outlasts the 0.1 s connect timeout. Every event then took the node fallback (227 ms vs 64 ms per hook, measured 2026-09-26). The `cmd.exe` wrapper ensures the inner command always runs in cmd.exe context regardless of the parent shell (bash, PowerShell, etc.). `curl.exe` avoids PowerShell's `curl` alias (`Invoke-WebRequest`). `/d` disables AutoRun, `/q` suppresses echo.
 
 **Unix (sh):**
 ```bash
-[ -z "$MOXIE_SILENT" ] && { curl -s --connect-timeout 0.1 http://localhost:17380/play/Stop || node ~/.moxie/sounds/daemon.js Stop; } || true
+[ -z "$MOXIE_SILENT" ] && { curl -s --connect-timeout 0.1 http://127.0.0.1:17380/play/Stop || node ~/.moxie/sounds/daemon.js Stop; } || true
 ```
 
 The `MOXIE_SILENT` guard skips the entire sound chain when set. See [Headless / Silent Mode](#headless--silent-mode) under Configuration.

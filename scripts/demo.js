@@ -94,7 +94,7 @@ function playDirect(filepath) {
 
 function ensureDaemon() {
   try {
-    execSync(`curl -s --connect-timeout 0.5 http://localhost:${DAEMON_PORT}/health`,
+    execSync(`curl -s --connect-timeout 0.5 http://127.0.0.1:${DAEMON_PORT}/health`,
       { stdio: 'ignore', timeout: 2000, windowsHide: true });
     return true;
   } catch {}
@@ -107,7 +107,7 @@ function ensureDaemon() {
     { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
   sleep(500);
   try {
-    execSync(`curl -s --connect-timeout 0.5 http://localhost:${DAEMON_PORT}/health`,
+    execSync(`curl -s --connect-timeout 0.5 http://127.0.0.1:${DAEMON_PORT}/health`,
       { stdio: 'ignore', timeout: 2000, windowsHide: true });
     return true;
   } catch { return false; }

@@ -90,7 +90,7 @@ function getSourceDaemonVersion() {
 function getRunningDaemonVersion() {
   try {
     const port = getDaemonPort();
-    const res = execSync(`curl -s --connect-timeout 0.5 http://localhost:${port}/health`,
+    const res = execSync(`curl -s --connect-timeout 0.5 http://127.0.0.1:${port}/health`,
       { encoding: 'utf8', timeout: 2000, windowsHide: true });
     return JSON.parse(res).version || null;
   } catch { return null; }
@@ -129,12 +129,12 @@ function hookCommand(hook) {
     // curl.exe — not PowerShell's curl→Invoke-WebRequest alias.
     // & exit /b 0 — match Unix `|| true`: optional sounds must not fail the harness
     //   (Grok paints red stop [hooks:1] on non-zero).
-    const curl = `curl.exe -s --connect-timeout 0.1 http://localhost:${port}/play/${hook}`;
+    const curl = `curl.exe -s --connect-timeout 0.1 http://127.0.0.1:${port}/play/${hook}`;
     const nodeFb = `node %USERPROFILE%\\.moxie\\sounds\\daemon.js ${hook}`;
     return `cmd.exe //d //q //c "if not defined MOXIE_SILENT (${curl} || ${nodeFb}) & exit /b 0"`;
   }
   const daemon = DAEMON_DEST.replace(/\\/g, '/');
-  const curl = `curl -s --connect-timeout 0.1 http://localhost:${port}/play/${hook}`;
+  const curl = `curl -s --connect-timeout 0.1 http://127.0.0.1:${port}/play/${hook}`;
   const fallback = `node "${daemon}" ${hook}`;
   return `[ -z "$MOXIE_SILENT" ] && { ${curl} || ${fallback}; } || true`;
 }
@@ -144,7 +144,7 @@ function stopDaemon() {
   let daemonPid = null;
   // Health check — more reliable than PID file (avoids stale PID killing innocent process)
   try {
-    const res = execSync(`curl -s --connect-timeout 0.5 http://localhost:${port}/health`,
+    const res = execSync(`curl -s --connect-timeout 0.5 http://127.0.0.1:${port}/health`,
       { encoding: 'utf8', timeout: 2000, windowsHide: true });
     const health = JSON.parse(res);
     if (health.moxie) daemonPid = health.pid;
@@ -182,7 +182,8 @@ function isMoxieCommand(command) {
   if (!command || typeof command !== 'string') return false;
   return command.includes('sounds/daemon.js') ||
     command.includes('%USERPROFILE%\\.moxie') ||
-    command.includes(`localhost:${getDaemonPort()}`);
+    command.includes(`localhost:${getDaemonPort()}`) ||
+    command.includes(`127.0.0.1:${getDaemonPort()}`);
 }
 
 function isMoxieSoundHook(entry) {
@@ -355,7 +356,7 @@ function cmdSet(vibeName) {
     if (daemonCurrent) {
       try {
         const port = getDaemonPort();
-        execSync(`curl -s --connect-timeout 0.5 http://localhost:${port}/reload?mode=manifest`,
+        execSync(`curl -s --connect-timeout 0.5 http://127.0.0.1:${port}/reload?mode=manifest`,
           { stdio: 'ignore', timeout: 2000, windowsHide: true });
         console.log('  Daemon up-to-date — manifest reloaded');
       } catch {}
@@ -614,7 +615,7 @@ function cmdDaemon(action) {
       // Check if already running
       try {
         const res = require('child_process').execSync(
-          `curl -s --connect-timeout 0.5 http://localhost:${port}/health`,
+          `curl -s --connect-timeout 0.5 http://127.0.0.1:${port}/health`,
           { encoding: 'utf8', timeout: 3000, windowsHide: true }
         );
         const health = JSON.parse(res);
@@ -656,7 +657,7 @@ function cmdDaemon(action) {
     case 'status': {
       try {
         const res = require('child_process').execSync(
-          `curl -s --connect-timeout 0.5 http://localhost:${port}/health`,
+          `curl -s --connect-timeout 0.5 http://127.0.0.1:${port}/health`,
           { encoding: 'utf8', timeout: 3000, windowsHide: true }
         );
         const h = JSON.parse(res);
@@ -728,7 +729,7 @@ function cmdCreate(name) {
 
 function cmdSetup() {
   const port = getDaemonPort();
-  const base = `http://localhost:${port}`;
+  const base = `http://127.0.0.1:${port}`;
   const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
 
   console.log('Moxie Universal Setup');
@@ -777,7 +778,7 @@ function cmdDoctor() {
   // Check daemon
   let health = null;
   try {
-    const res = execSync(`curl -s --connect-timeout 1 http://localhost:${port}/health`,
+    const res = execSync(`curl -s --connect-timeout 1 http://127.0.0.1:${port}/health`,
       { encoding: 'utf8', timeout: 3000, windowsHide: true });
     health = JSON.parse(res);
   } catch {}
