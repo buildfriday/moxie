@@ -18,11 +18,11 @@
 //   [>_>]  totem; its mood follows the session (late, running hot, mail waiting, near compaction)
 //   name   the session's Wire name and an unread-mail badge          (integrations.wireDir)
 //   topic  the session's title (Claude: --name, /rename or its generated title; Grok: tab name)
-//   ▰▰▰▱   context used toward auto-compaction, with tokens left before it fires
-//   wk 86% the binding subscription cap (five-hour or weekly), with its reset when close
+//   ▰▰▰▱   context used toward auto-compaction, then the tokens still free before it fires
+//   wk 86% the binding subscription cap (five-hour or weekly), with its reset from 90%
 //   cache  the prompt cache's last minutes, or the re-cache a cold cache will cost
 //   model  family + effort, e.g. "opus xh"
-//   branch only when it is not main/master, with commits ahead
+//   branch only when it is not main/master, minus an issue prefix the name already shows
 //   quip   right-aligned; chosen to fit the room left, never cut mid-word
 //
 // Optional integrations, switched on by keys in the vibe's `integrations` block:
@@ -345,15 +345,18 @@ const head = [showName ? paint(C.Name, agentName) : '', face ? paint(C.Name, fac
 const who = wire?.name ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `✉${unread}`)}` : ''}` : '';
 add([head, who].filter(Boolean).join(' '), 0);
 
-// Topic: the session's title, when it says something the name does not.
-const title = typeof inputJson?.session_name === 'string' ? inputJson.session_name.trim() : '';
+// Topic: the session's title, when it says something the name does not. A vibe whose terminal
+// tabs carry the title turns it off with layout.showTitle: false.
+const title = vibe?.layout?.showTitle === false ? ''
+  : typeof inputJson?.session_name === 'string' ? inputJson.session_name.trim() : '';
 if (title && title !== wire?.name) add(paint(C.Dim + C.Italic, title.length > 34 ? `${title.slice(0, 33).trimEnd()}…` : title), 5);
 
-// Context toward compaction: ten cells, then what is left before it fires.
+// Context toward compaction: ten cells, then the tokens still free before it fires. The number
+// sits where the empty cells end, so it reads as the room left without saying so.
 if (ctxKnown) {
   const cells = Math.round(ctxFrac * 10);
   const left = Math.max(0, compactAt - ctxTokens);
-  const tail = left > 0 ? `${fmtTokens(left)} left` : 'compacting';
+  const tail = left > 0 ? fmtTokens(left) : 'compact';
   add(`${ladder(ctxFrac)}${'▰'.repeat(cells)}${C.Dim}${'▱'.repeat(10 - cells)}${C.Reset} ${paint(ladder(ctxFrac), tail)}`, 1);
 } else {
   add(`${paint(C.Dim, '▱'.repeat(10))} ${paint(C.Dim, '--')}`, 1);
@@ -367,7 +370,7 @@ if (Number.isFinite(fivePct) || Number.isFinite(weekPct)) {
   const pct = Math.round(weekly ? weekPct : fivePct);
   const resetsAt = (weekly ? rateLimits.seven_day : rateLimits.five_hour)?.resets_at;
   let reset = '';
-  if (pct >= 80 && Number.isFinite(resetsAt)) {
+  if (pct >= 90 && Number.isFinite(resetsAt)) {
     const d = new Date(resetsAt * 1000);
     const h = d.getHours(), hh = `${h % 12 || 12}${h < 12 ? 'a' : 'p'}`;
     reset = weekly && d.toDateString() !== now.toDateString() ? ` ↺${d.toLocaleDateString('en-US', { weekday: 'short' })}` : ` ↺${hh}`;
@@ -398,9 +401,12 @@ if (family) {
   add(paint(C.Dim, [family, effort, inputJson?.fast_mode ? 'fast' : ''].filter(Boolean).join(' ')), 3);
 }
 
-// Branch: only when it is not the trunk.
+// Branch: only when it is not the trunk. When the session's name already carries the issue
+// number (21308-chuckles), the branch drops it (21308-single-stop-dossier -> single-stop-dossier).
 if (gitInfo.branch && !/^(main|master)$/.test(gitInfo.branch)) {
-  const b = gitInfo.branch.length > 28 ? `${gitInfo.branch.slice(0, 27)}…` : gitInfo.branch;
+  const issue = /^(\d+)-/.exec(wire?.name ?? '')?.[1];
+  let b = issue && gitInfo.branch.startsWith(`${issue}-`) ? gitInfo.branch.slice(issue.length + 1) : gitInfo.branch;
+  if (b.length > 28) b = `${b.slice(0, 27)}…`;
   add(`${paint(C.Primary, b)}${gitInfo.ahead > 0 ? ` ${paint(C.Dim, `↑${gitInfo.ahead}`)}` : ''}`, 4);
 }
 
