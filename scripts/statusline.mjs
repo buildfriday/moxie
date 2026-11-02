@@ -1,27 +1,34 @@
 // moxie statusline for Claude Code and Grok Build (Node.js, cross-platform)
-// Reads personality from ~/.moxie/active.json, shows metrics + git info + rotating quip
+// Reads personality from ~/.moxie/active.json, shows the session's state + a rotating quip
 //
 // Usage:
 //   Claude Code, ~/.claude/settings.json:
-//     "statusLine": { "type": "command", "command": "node ~/.moxie/statusline.mjs" }
+//     "statusLine": { "type": "command", "command": "node ~/.moxie/statusline.mjs", "refreshInterval": 60 }
 //   Grok Build, ~/.grok/config.toml:
 //     [ui.status_line]
 //     type = "command"
 //     command = "node ~/.moxie/statusline.mjs --runtime grok"
+//     refresh_interval = 60
 //
 // Bridge mode (for ccstatusline widget):
 //   node ~/.moxie/statusline.mjs --bridge
 //   Outputs: AgentName · "quip" (no git info, reads cache only)
 //
-// Input: JSON on stdin. Claude Code and Grok send the same core fields (session_id, model,
-// effort, context_window.used_percentage); they differ in where the project lives
-// (Claude: workspace.project_dir, Grok: workspace.repo_root) and Grok sends no rate limits.
-// Output: Single-line ANSI status bar
+// The row, left to right (segments drop from the least important when the row is narrow):
+//   [>_>]  totem; its mood follows the session (late, running hot, mail waiting, near compaction)
+//   name   the session's Wire name and an unread-mail badge          (integrations.wireDir)
+//   topic  the session's title (Claude: --name, /rename or its generated title; Grok: tab name)
+//   ▰▰▰▱   context used toward auto-compaction, with tokens left before it fires
+//   wk 86% the binding subscription cap (five-hour or weekly), with its reset when close
+//   cache  the prompt cache's last minutes, or the re-cache a cold cache will cost
+//   model  family + effort, e.g. "opus xh"
+//   branch only when it is not main/master, with commits ahead
+//   quip   right-aligned; chosen to fit the room left, never cut mid-word
 //
 // Optional integrations, switched on by keys in the vibe's `integrations` block:
-//   wireDir      a Wire coordination dir (sessions/, mail/, receipts/): shows this session's
-//                Wire name and its unread mail count
-//   topicalFile  JSON { at, lines[] } written by an agent run: fresh lines join the quip pool
+//   wireDir       a Wire coordination dir (sessions/, mail/, receipts/)
+//   topicalFile   JSON { at, lines[] } written by an agent run: fresh lines join the quip pool
+//   rateLimitDir  where each Claude pane records its subscription usage for a launcher to read
 
 import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, renameSync, readdirSync, unlinkSync } from 'fs';
 import { join } from 'path';
@@ -33,44 +40,27 @@ const VIBE_FILE = join(MOXIE_DIR, 'active.json');
 
 const argValue = (flag) => { const i = process.argv.indexOf(flag); return i >= 0 ? process.argv[i + 1] ?? null : null; };
 const runtime = argValue('--runtime') || 'claude';
+const bridgeMode = process.argv.includes('--bridge');
 
 // --- Load vibe config ---
 let vibe = null;
 try { vibe = JSON.parse(readFileSync(VIBE_FILE, 'utf8')); } catch {}
 
-let agentName = 'Claude';
-let nameColorCode = '44';
-let primaryColor = '44';
-let accentColor = '214';
-let warningColor = '204';
-let dimColor = '245';
+const agentName = vibe?.agent?.name || 'Claude';
+const nameColor = vibe?.agent?.nameColor || '44';
+const primaryColor = vibe?.palette?.primary || '44';
+const accentColor = vibe?.palette?.accent || '214';
+const warningColor = vibe?.palette?.warning || '204';
+const dimColor = vibe?.palette?.dim || '245';
+const integrations = vibe?.integrations ?? {};
 
-if (vibe) {
-  if (vibe.agent?.name) agentName = vibe.agent.name;
-  if (vibe.agent?.nameColor) nameColorCode = vibe.agent.nameColor;
-  if (vibe.palette?.primary) primaryColor = vibe.palette.primary;
-  if (vibe.palette?.accent) accentColor = vibe.palette.accent;
-  if (vibe.palette?.warning) warningColor = vibe.palette.warning;
-  if (vibe.palette?.dim) dimColor = vibe.palette.dim;
-}
-
-let worktreeColor = accentColor;
-if (vibe?.palette?.worktree) worktreeColor = vibe.palette.worktree;
-
-// --- ANSI Colors (256-color) ---
+const fg = (code) => `\x1b[38;5;${code}m`;
 const C = {
-  Name:    `\x1b[38;5;${nameColorCode}m`,
-  Primary: `\x1b[38;5;${primaryColor}m`,
-  BarLow:  `\x1b[38;5;${primaryColor}m`,
-  BarMid:  `\x1b[38;5;${accentColor}m`,
-  BarHigh: `\x1b[38;5;${warningColor}m`,
-  Quip:    `\x1b[38;5;${dimColor}m`,
-  Dim:     `\x1b[38;5;${dimColor}m`,
-  Accent:  `\x1b[38;5;${accentColor}m`,
-  Warning: `\x1b[38;5;${warningColor}m`,
-  Worktree: `\x1b[38;5;${worktreeColor}m`,
-  Reset:   '\x1b[0m',
+  Name: fg(nameColor), Primary: fg(primaryColor), Accent: fg(accentColor), Warning: fg(warningColor),
+  Dim: fg(dimColor), Italic: '\x1b[3m', Reset: '\x1b[0m',
 };
+const paint = (color, text) => `${color}${text}${C.Reset}`;
+const visibleWidth = (s) => s.replace(/\x1b\[[0-9;]*m/g, '').length;
 
 // --- Read stdin JSON ---
 let inputJson = null;
@@ -81,54 +71,59 @@ try {
 
 const sessionId = typeof inputJson?.session_id === 'string' ? inputJson.session_id : null;
 const fileSafe = (s) => String(s).replace(/[^a-zA-Z0-9]/g, '-').replace(/-+$/, '');
+const fmtTokens = (n) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${Math.round(n)}`;
 
-// --- Context percentage (unknown when the client sent none; shown as --, never as 0) ---
-const ctxRaw = inputJson?.context_window?.used_percentage;
-const contextKnown = ctxRaw != null && Number.isFinite(Number(ctxRaw));
-const contextPct = contextKnown ? Math.max(0, Math.min(100, Math.floor(Number(ctxRaw)))) : 0;
+// --- Context toward auto-compaction ---
+// The useful question is not "how full is the window" but "how far until it compacts". A 1M
+// window that compacts at 450k reads 39% when it is 86% of the way there. Claude reports the
+// window; the compaction point is the user's `autoCompactWindow` setting. Grok reports both.
+function claudeCompactLimit(windowSize) {
+  try {
+    const s = JSON.parse(readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8'));
+    if (s.autoCompactEnabled === false) return windowSize;
+    if (Number.isFinite(s.autoCompactWindow) && s.autoCompactWindow > 0) return Math.min(s.autoCompactWindow, windowSize ?? Infinity);
+  } catch {}
+  return windowSize;
+}
 
-// --- Model and effort ---
-const modelName = typeof inputJson?.model?.display_name === 'string' ? inputJson.model.display_name : null;
-const effortLevel = typeof inputJson?.effort?.level === 'string' ? inputJson.effort.level : null;
+const cw = inputJson?.context_window ?? {};
+const windowSize = Number.isFinite(cw.context_window_size) ? cw.context_window_size : null;
+let ctxTokens = runtime === 'grok' ? cw.context_tokens : cw.total_input_tokens;
+if (!Number.isFinite(ctxTokens) && Number.isFinite(cw.used_percentage) && windowSize) ctxTokens = cw.used_percentage / 100 * windowSize;
+const compactAt = runtime === 'grok'
+  ? (windowSize && Number.isFinite(cw.auto_compact_threshold_percent) ? windowSize * cw.auto_compact_threshold_percent / 100 : windowSize)
+  : claudeCompactLimit(windowSize);
+const ctxKnown = Number.isFinite(ctxTokens) && Number.isFinite(compactAt) && compactAt > 0;
+// Fraction of the way to compaction (0..1); drives the gauge, the totem's mood and the quip tags.
+const ctxFrac = ctxKnown ? Math.max(0, Math.min(1, ctxTokens / compactAt)) : 0;
 
 // --- Session duration ---
-let sessionMs = 0;
-if (inputJson?.cost?.total_duration_ms != null) {
-  sessionMs = Number(inputJson.cost.total_duration_ms);
-}
-const sessionMin = Math.floor(sessionMs / 60000);
+const sessionMin = Math.floor(Number(inputJson?.cost?.total_duration_ms ?? 0) / 60000);
 
-// --- Rate-limit headroom -> D:/chatter/state/rate-limits/<slot>.json (Claude only) ---
-// Friday's launcher (`dispatch`) picks which Max subscription a new session runs on by
-// headroom, and headroom is only visible from inside a session that has already talked to
-// the API: the long-lived setup-token slots get HTTP 403 on the usage endpoint. So
-// every pane leaves its own numbers on disk for the next launch to read. `rate_limits` is
-// absent until the first API response of a session, and a render with no numbers must NOT
-// blank out numbers an earlier render already wrote — it leaves the file alone instead, so
-// the file's `at` ages honestly and the reader's staleness rule can do its job. Other
-// runtimes never write here: their context and session would land in a Claude sub's file.
-const RATE_LIMIT_DIR = 'D:/chatter/state/rate-limits';
+// --- Rate-limit headroom -> <rateLimitDir>/<slot>.json (Claude only, opt-in) ---
+// A launcher that picks which subscription a new session runs on needs headroom, and headroom
+// is only visible from inside a session that has already talked to the API. So every pane
+// leaves its own numbers on disk for the next launch to read. `rate_limits` is absent until
+// the first API response, and a render with no numbers must NOT blank out numbers an earlier
+// render already wrote — the file's `at` then ages honestly for the reader's staleness rule.
 const tokenSlot = process.env.FRIDAY_TOKEN_SLOT || 'login';
-const fiveHour = runtime === 'claude' ? inputJson?.rate_limits?.five_hour ?? null : null;
-const sevenDay = runtime === 'claude' ? inputJson?.rate_limits?.seven_day ?? null : null;
-const fiveHourPct = typeof fiveHour?.used_percentage === 'number' ? Math.round(fiveHour.used_percentage) : null;
-
-if (runtime === 'claude') {
-  const rlFile = join(RATE_LIMIT_DIR, `${tokenSlot}.json`);
+const rateLimits = runtime === 'claude' ? inputJson?.rate_limits ?? null : null;
+if (integrations.rateLimitDir && runtime === 'claude' && !bridgeMode) {
+  const rlFile = join(integrations.rateLimitDir, `${tokenSlot}.json`);
   const tmp = `${rlFile}.${process.pid}.tmp`;
   try {
     let skipWrite = false;
-    if (fiveHour == null) {
+    if (rateLimits?.five_hour == null) {
       try { skipWrite = typeof JSON.parse(readFileSync(rlFile, 'utf8'))?.five_hour?.used_percentage === 'number'; } catch {}
     }
     if (!skipWrite) {
-      mkdirSync(RATE_LIMIT_DIR, { recursive: true });
+      mkdirSync(integrations.rateLimitDir, { recursive: true });
       writeFileSync(tmp, JSON.stringify({
         slot: tokenSlot,
         session_id: sessionId,
-        five_hour: fiveHour,
-        seven_day: sevenDay,
-        context_pct: contextKnown ? contextPct : null,
+        five_hour: rateLimits?.five_hour ?? null,
+        seven_day: rateLimits?.seven_day ?? null,
+        context_pct: Number.isFinite(cw.used_percentage) ? cw.used_percentage : null,
         at: new Date().toISOString(),
       }, null, 2) + '\n');
       renameSync(tmp, rlFile); // atomic on NTFS — a half-written file would read as unknown headroom
@@ -140,15 +135,12 @@ if (runtime === 'claude') {
   }
 }
 
-// --- Bridge mode (--bridge) ---
-const bridgeMode = process.argv.includes('--bridge');
-
 // --- Wire: this session's name and unread mail (optional) ---
 // Mirrors Friday's scripts/src/wire/core.ts read path: a session reads its own box, plus its
 // seat's box when it is the newest live Claude session of that seat (`recipientBoxes`); a line
 // is unread until it carries an `ack` or a settling receipt for that exact line (`readBox`).
 // Read-only: a status render never registers, renames or acknowledges anything.
-const WIRE_DIR = vibe?.integrations?.wireDir || process.env.MOXIE_WIRE_DIR || null;
+const WIRE_DIR = integrations.wireDir || process.env.MOXIE_WIRE_DIR || null;
 const WIRE_TTL = 10;
 
 function pidAlive(pid) {
@@ -195,7 +187,7 @@ function wireLookup(sid) {
 }
 
 let wire = null;
-if (WIRE_DIR && sessionId && !process.argv.includes('--bridge')) {
+if (WIRE_DIR && sessionId && !bridgeMode) {
   const wireCache = join(tmpdir(), `moxie-wire-${fileSafe(sessionId)}.json`);
   let cached = false;
   try {
@@ -210,15 +202,6 @@ if (WIRE_DIR && sessionId && !process.argv.includes('--bridge')) {
   }
 }
 const unread = wire?.unread ?? 0;
-
-// --- Context bar (10 chars) ---
-const filled = Math.floor(contextPct / 10);
-const empty = 10 - filled;
-const barStr = '\u2588'.repeat(filled);
-const emptyStr = '\u2591'.repeat(empty);
-
-const barColor = contextPct >= 80 ? C.BarHigh : contextPct >= 60 ? C.BarMid : C.BarLow;
-const bar = `${barColor}${barStr}${C.Dim}${emptyStr}${C.Reset}`;
 
 // --- Git info (cached, 30s TTL, per-project) ---
 const projectDir = inputJson?.workspace?.project_dir || inputJson?.workspace?.repo_root
@@ -242,56 +225,27 @@ if (existsSync(cacheFile)) {
 }
 
 if (!cacheValid && !bridgeMode) {
-  const gitC = projectDir ? ['-C', `"${projectDir}"`] : [];
-
-  try {
-    gitInfo.branch = execSync(`git ${gitC.join(' ')} branch --show-current`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-  } catch {}
-
+  const git = (args) => execSync(`git ${projectDir ? `-C "${projectDir}" ` : ''}${args}`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+  try { gitInfo.branch = git('branch --show-current'); } catch {}
   if (!gitInfo.branch) {
     try {
-      const remoteRef = execSync(`git ${gitC.join(' ')} for-each-ref --points-at HEAD --format=%(refname:short) refs/remotes/`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim().split('\n')[0];
+      const remoteRef = git('for-each-ref --points-at HEAD --format=%(refname:short) refs/remotes/').split('\n')[0];
       if (remoteRef) gitInfo.branch = remoteRef.replace(/^origin\//, '');
     } catch {}
   }
-  if (!gitInfo.branch) {
-    try {
-      gitInfo.branch = execSync(`git ${gitC.join(' ')} rev-parse --short HEAD`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    } catch {}
-  }
+  if (!gitInfo.branch) { try { gitInfo.branch = git('rev-parse --short HEAD'); } catch {} }
   if (!gitInfo.branch) gitInfo.branch = 'detached';
-
-  // Worktree detection
   try {
-    const toplevel = execSync(`git ${gitC.join(' ')} rev-parse --show-toplevel`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    if (toplevel) {
-      const dotGit = join(toplevel, '.git');
-      if (existsSync(dotGit) && statSync(dotGit).isFile()) {
-        gitInfo.worktree = true;
-        gitInfo.worktreeName = toplevel.split(/[/\\]/).pop();
-      }
+    const toplevel = git('rev-parse --show-toplevel');
+    const dotGit = join(toplevel, '.git');
+    if (toplevel && existsSync(dotGit) && statSync(dotGit).isFile()) {
+      gitInfo.worktree = true;
+      gitInfo.worktreeName = toplevel.split(/[/\\]/).pop();
     }
   } catch {}
-
-  // Ahead
-  try {
-    const ahead = execSync(`git ${gitC.join(' ')} rev-list --count --left-only HEAD...@{upstream}`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    if (/^\d+$/.test(ahead)) gitInfo.ahead = parseInt(ahead, 10);
-  } catch {}
-
-  // Dirty
-  try {
-    const porcelain = execSync(`git ${gitC.join(' ')} status --porcelain`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    gitInfo.dirty = porcelain.length > 0;
-  } catch {}
-
-  // Behind
-  try {
-    const behind = execSync(`git ${gitC.join(' ')} rev-list --count --right-only HEAD...@{upstream}`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    if (/^\d+$/.test(behind)) gitInfo.behind = parseInt(behind, 10);
-  } catch {}
-
-  // Write cache
+  try { const n = git('rev-list --count --left-only HEAD...@{upstream}'); if (/^\d+$/.test(n)) gitInfo.ahead = parseInt(n, 10); } catch {}
+  try { gitInfo.dirty = git('status --porcelain').length > 0; } catch {}
+  try { const n = git('rev-list --count --right-only HEAD...@{upstream}'); if (/^\d+$/.test(n)) gitInfo.behind = parseInt(n, 10); } catch {}
   try { writeFileSync(cacheFile, JSON.stringify(gitInfo)); } catch {}
 }
 
@@ -301,11 +255,11 @@ const now = new Date();
 const hour = now.getHours();
 const dow = now.getDay(); // 0=Sun, 6=Sat
 const lateHour = hour >= 22 || hour < 5;
+const ctxPctOfCompact = Math.round(ctxFrac * 100);
 
-if (contextPct < 30) activeTags.push('chill');
-else if (contextPct <= 70) activeTags.push('warm');
+if (ctxPctOfCompact < 30) activeTags.push('chill');
+else if (ctxPctOfCompact <= 70) activeTags.push('warm');
 else activeTags.push('hot');
-
 if (lateHour) activeTags.push('late');
 if (hour >= 5 && hour < 8) activeTags.push('morning');
 if (dow === 5) activeTags.push('friday');
@@ -317,8 +271,8 @@ if (gitInfo.dirty) activeTags.push('dirty'); else activeTags.push('clean');
 if (gitInfo.behind > 0) activeTags.push('behind');
 if (unread > 0) activeTags.push('mail');
 
-// --- Topical lines (optional): an agent's notes on the day, mixed into the pool while fresh ---
-const TOPICAL_FILE = vibe?.integrations?.topicalFile || process.env.MOXIE_TOPICAL_FILE || null;
+// --- Quip pool: tagged vibe quips, plus fresh topical lines (optional) ---
+const TOPICAL_FILE = integrations.topicalFile || process.env.MOXIE_TOPICAL_FILE || null;
 const TOPICAL_MAX_AGE_MS = 4 * 60 * 60 * 1000;
 let topical = [];
 if (TOPICAL_FILE) {
@@ -330,151 +284,141 @@ if (TOPICAL_FILE) {
   } catch {}
 }
 
-// --- Select quip (cached 45s, per session so side-by-side panes don't say the same thing) ---
-const quipCacheFile = join(tmpdir(), `moxie-quip-${sessionId ? fileSafe(sessionId) : cacheSlug}.json`);
-const quipTTL = 45;
-let quip = '';
-let quipCacheValid = false;
+const pool = [];
+for (const tag of activeTags) {
+  const q = vibe?.quips?.[tag];
+  if (Array.isArray(q)) pool.push(...q);
+}
+for (const key of Object.keys(vibe?.quips ?? {})) {
+  if (!key.includes(',')) continue;
+  if (key.split(',').map((t) => t.trim()).every((t) => activeTags.includes(t)) && Array.isArray(vibe.quips[key])) pool.push(...vibe.quips[key]);
+}
+if (!pool.length && Array.isArray(vibe?.quips?.any)) pool.push(...vibe.quips.any);
 
-if (existsSync(quipCacheFile)) {
+/** A quip no longer than `room`, cached 45s per session so side-by-side panes vary. Fresh
+ *  topical lines win half the draws: they are about today, the pool is about always. */
+function pickQuip(room) {
+  const quipCacheFile = join(tmpdir(), `moxie-quip-${sessionId ? fileSafe(sessionId) : cacheSlug}.json`);
   try {
-    const quipAge = (Date.now() - statSync(quipCacheFile).mtimeMs) / 1000;
-    if (quipAge < quipTTL) {
-      const cached = JSON.parse(readFileSync(quipCacheFile, 'utf8'));
-      quip = cached.quip || '';
-      quipCacheValid = true;
+    if ((Date.now() - statSync(quipCacheFile).mtimeMs) / 1000 < 45) {
+      const cached = JSON.parse(readFileSync(quipCacheFile, 'utf8')).quip || '';
+      if (cached.length <= room) return cached;
     }
   } catch {}
-}
-
-if (!quipCacheValid && (vibe?.quips || topical.length)) {
-  const eligible = [];
-
-  // Match simple tags
-  for (const tag of activeTags) {
-    const tagQuips = vibe?.quips?.[tag];
-    if (Array.isArray(tagQuips)) eligible.push(...tagQuips);
-  }
-
-  // Match combo tags (keys containing commas)
-  for (const key of Object.keys(vibe?.quips ?? {})) {
-    if (!key.includes(',')) continue;
-    const comboTags = key.split(',').map(t => t.trim());
-    if (comboTags.every(t => activeTags.includes(t))) {
-      const comboQuips = vibe.quips[key];
-      if (Array.isArray(comboQuips)) eligible.push(...comboQuips);
-    }
-  }
-
-  // Fallback to 'any'
-  if (eligible.length === 0 && Array.isArray(vibe?.quips?.any)) {
-    eligible.push(...vibe.quips.any);
-  }
-
-  // Fresh topical lines win half the draws: they are about today, the pool is about always.
-  if (topical.length && (eligible.length === 0 || Math.random() < 0.5)) {
-    quip = topical[Math.floor(Math.random() * topical.length)];
-  } else if (eligible.length > 0) {
-    quip = eligible[Math.floor(Math.random() * eligible.length)];
-  }
-
+  const fits = (list) => list.filter((q) => q.length <= room);
+  const t = fits(topical), p = fits(pool);
+  const from = t.length && (!p.length || Math.random() < 0.5) ? t : p;
+  const quip = from.length ? from[Math.floor(Math.random() * from.length)] : '';
   try { writeFileSync(quipCacheFile, JSON.stringify({ quip })); } catch {}
+  return quip;
 }
 
 // --- Bridge mode output ---
 if (bridgeMode) {
-  const bullet = `${C.Dim}\u00B7${C.Reset}`;
-  process.stdout.write(`${C.Name}${agentName}${C.Reset} ${bullet} ${C.Quip}${quip}${C.Reset}\n`);
+  process.stdout.write(`${paint(C.Name, agentName)} ${paint(C.Dim, '·')} ${paint(C.Dim, pickQuip(80))}\n`);
   process.exit(0);
 }
 
-// --- Layout option ---
-const quipPosition = vibe?.layout?.quipPosition || 'right';
+// --- Segments ---
+// `keep`: lower survives longer when the row is narrow. Order in the array is display order.
+const segments = [];
+const add = (text, keep) => { if (text) segments.push({ text, keep }); };
+const ladder = (frac) => frac >= 0.85 ? C.Warning : frac >= 0.6 ? C.Accent : C.Primary;
 
-// --- ANSI 256 helper ---
-function ansi256(code, text) {
-  return `\x1b[38;5;${code}m${text}\x1b[0m`;
-}
-
-// --- Build status line ---
-const bullet = `${C.Dim}\u00B7${C.Reset}`;
-const parts = [];
-
-parts.push(`${C.Name}${agentName}${C.Reset}`);
-
-// --- Totem: a mood from the session's state when the vibe defines moods, else context stages ---
+// Totem: Friday's face. Its mood follows the session; the colour stays the agent's own.
 const totem = vibe?.totem || '';
-if (totem) {
-  let displayTotem = totem;
-  const moods = vibe?.totemMoods;
-  if (moods && typeof moods === 'object') {
-    const mood = contextPct >= 85 ? 'critical'
-      : unread > 0 ? 'mail'
-      : contextPct >= 60 ? 'hot'
-      : lateHour ? 'late'
-      : 'default';
-    displayTotem = moods[mood] || moods.default || totem;
-  } else {
-    const totemStages = vibe?.totemStages;
-    if (totemStages?.length) {
-      for (let i = totemStages.length - 1; i >= 0; i--) {
-        const stage = totemStages[i];
-        if (stage?.threshold != null && stage?.totem && contextPct >= stage.threshold) {
-          displayTotem = stage.totem;
-          break;
-        }
-      }
-    }
+let face = totem;
+if (totem && vibe?.totemMoods && typeof vibe.totemMoods === 'object') {
+  const m = vibe.totemMoods;
+  const mood = ctxFrac >= 0.85 ? 'critical' : unread > 0 ? 'mail' : ctxFrac >= 0.6 ? 'hot' : lateHour ? 'late' : 'default';
+  face = m[mood] || m.default || totem;
+} else if (totem && vibe?.totemStages?.length) {
+  for (let i = vibe.totemStages.length - 1; i >= 0; i--) {
+    const st = vibe.totemStages[i];
+    if (st?.threshold != null && st?.totem && ctxPctOfCompact >= st.threshold) { face = st.totem; break; }
   }
-  const totemColor = contextPct > 80 ? warningColor
-    : contextPct > 60 ? accentColor : primaryColor;
-  parts.push(ansi256(totemColor, displayTotem));
 }
+const showName = vibe?.layout?.showName !== false;
+const head = [showName ? paint(C.Name, agentName) : '', face ? paint(C.Name, face) : ''].filter(Boolean).join(' ');
 
-// --- Who: the Wire name, with a mail badge when something is waiting ---
-if (wire?.name) {
-  parts.push(`${C.Accent}${wire.name}${C.Reset}${unread > 0 ? ` ${C.Warning}\u2709${unread}${C.Reset}` : ''}`);
-  parts.push(bullet);
-}
+// Who: Wire name, mail badge.
+const who = wire?.name ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `✉${unread}`)}` : ''}` : '';
+add([head, who].filter(Boolean).join(' '), 0);
 
-parts.push(contextKnown ? `${bar} ${C.Reset}${contextPct}%` : `${bar} ${C.Dim}--%${C.Reset}`);
-if (fiveHourPct != null) {
-  parts.push(bullet);
-  parts.push(`${fiveHourPct >= 80 ? C.BarHigh : fiveHourPct >= 60 ? C.BarMid : C.Dim}5h ${fiveHourPct}%${C.Reset}`);
-}
-if (modelName) {
-  parts.push(bullet);
-  parts.push(`${C.Dim}${modelName}${effortLevel ? ` ${effortLevel}` : ''}${C.Reset}`);
-}
-parts.push(bullet);
-parts.push(`${C.Primary}${gitInfo.branch}${C.Reset}`);
+// Topic: the session's title, when it says something the name does not.
+const title = typeof inputJson?.session_name === 'string' ? inputJson.session_name.trim() : '';
+if (title && title !== wire?.name) add(paint(C.Dim + C.Italic, title.length > 34 ? `${title.slice(0, 33).trimEnd()}…` : title), 5);
 
-if (gitInfo.ahead > 0) {
-  parts.push(`${C.Dim}\u2191${gitInfo.ahead}${C.Reset}`);
-}
-
-if (gitInfo.worktree) {
-  const wtName = gitInfo.worktreeName || 'worktree';
-  parts.push(bullet);
-  parts.push(`${C.Worktree}${wtName}${C.Reset}`);
-}
-
-const visible = (s) => s.replace(/\x1b\[[0-9;]*m/g, '').length;
-
-if (quipPosition === 'inline' && quip) {
-  parts.push(bullet);
-  parts.push(`${C.Quip}${quip}${C.Reset}`);
-  process.stdout.write(parts.join(' ') + '\n');
+// Context toward compaction: ten cells, then what is left before it fires.
+if (ctxKnown) {
+  const cells = Math.round(ctxFrac * 10);
+  const left = Math.max(0, compactAt - ctxTokens);
+  const tail = left > 0 ? `${fmtTokens(left)} left` : 'compacting';
+  add(`${ladder(ctxFrac)}${'▰'.repeat(cells)}${C.Dim}${'▱'.repeat(10 - cells)}${C.Reset} ${paint(ladder(ctxFrac), tail)}`, 1);
 } else {
-  const line1 = parts.join(' ');
-  const visibleLeft = visible(line1);
-  // Grok sets COLUMNS to the row it paints; Claude Code's own chrome needs a margin.
-  const termWidth = process.stdout.columns || parseInt(process.env.COLUMNS) || 120;
-  const margin = runtime === 'grok' ? 0 : 30;
-  const room = termWidth - visibleLeft - margin - 2;
-  // A quip that cannot fit is shortened, and dropped when shortening would leave a stub.
-  let shown = quip;
-  if (shown.length > room) shown = room >= 16 ? `${shown.slice(0, room - 1).trimEnd()}\u2026` : '';
-  const gap = Math.max(2, termWidth - visibleLeft - shown.length - margin);
-  process.stdout.write(shown ? `${line1}${' '.repeat(gap)}${C.Quip}${shown}${C.Reset}\n` : `${line1}\n`);
+  add(`${paint(C.Dim, '▱'.repeat(10))} ${paint(C.Dim, '--')}`, 1);
 }
+
+// Subscription cap: whichever of five-hour and weekly is closer to its limit.
+const fivePct = rateLimits?.five_hour?.used_percentage;
+const weekPct = rateLimits?.seven_day?.used_percentage;
+if (Number.isFinite(fivePct) || Number.isFinite(weekPct)) {
+  const weekly = Number.isFinite(weekPct) && (!Number.isFinite(fivePct) || weekPct >= fivePct);
+  const pct = Math.round(weekly ? weekPct : fivePct);
+  const resetsAt = (weekly ? rateLimits.seven_day : rateLimits.five_hour)?.resets_at;
+  let reset = '';
+  if (pct >= 80 && Number.isFinite(resetsAt)) {
+    const d = new Date(resetsAt * 1000);
+    const h = d.getHours(), hh = `${h % 12 || 12}${h < 12 ? 'a' : 'p'}`;
+    reset = weekly && d.toDateString() !== now.toDateString() ? ` ↺${d.toLocaleDateString('en-US', { weekday: 'short' })}` : ` ↺${hh}`;
+  }
+  add(paint(pct >= 80 ? C.Warning : pct >= 60 ? C.Accent : C.Dim, `${weekly ? 'wk' : '5h'} ${pct}%${reset}`), 2);
+} else if (process.env.FRIDAY_TOKEN_SLOT) {
+  add(paint(C.Dim, `@${process.env.FRIDAY_TOKEN_SLOT}`), 2);
+}
+
+// Prompt cache: quiet while warm; its last ten minutes count down, and a cold cache shows what
+// the next message will re-send uncached.
+const pc = inputJson?.prompt_cache;
+if (pc && Number.isFinite(pc.expires_at)) {
+  const leftMs = pc.expires_at * 1000 - Date.now();
+  const recache = Number(pc.recache_tokens_if_cold ?? 0);
+  if (leftMs <= 0 || pc.warm === false) {
+    if (recache >= 20_000) add(paint(C.Warning, `cold ${fmtTokens(recache)}`), 2);
+  } else if (leftMs <= 10 * 60_000) {
+    add(paint(C.Accent, `cache ${Math.ceil(leftMs / 60_000)}m`), 2);
+  }
+}
+
+// Model: family + effort, lowercase.
+const EFFORT = { low: 'lo', medium: 'med', high: 'hi', xhigh: 'xh', max: 'max' };
+const family = typeof inputJson?.model?.display_name === 'string' ? inputJson.model.display_name.split(/\s+/)[0].toLowerCase() : '';
+if (family) {
+  const effort = EFFORT[inputJson?.effort?.level] ?? inputJson?.effort?.level ?? '';
+  add(paint(C.Dim, [family, effort, inputJson?.fast_mode ? 'fast' : ''].filter(Boolean).join(' ')), 3);
+}
+
+// Branch: only when it is not the trunk.
+if (gitInfo.branch && !/^(main|master)$/.test(gitInfo.branch)) {
+  const b = gitInfo.branch.length > 28 ? `${gitInfo.branch.slice(0, 27)}…` : gitInfo.branch;
+  add(`${paint(C.Primary, b)}${gitInfo.ahead > 0 ? ` ${paint(C.Dim, `↑${gitInfo.ahead}`)}` : ''}`, 4);
+}
+
+// --- Fit to the row ---
+// Claude passes the terminal width in COLUMNS and indents the row; Grok passes the row itself.
+const columns = parseInt(process.env.COLUMNS) || process.stdout.columns || 120;
+const avail = columns - (runtime === 'grok' ? 0 : 4);
+const SEP = ` ${paint(C.Dim, '·')} `;
+const rowWidth = (segs) => segs.reduce((w, s, i) => w + visibleWidth(s.text) + (i ? 3 : 0), 0);
+let shown = [...segments];
+while (shown.length > 1 && rowWidth(shown) > avail) {
+  const worst = shown.reduce((a, b) => (b.keep >= a.keep ? b : a));
+  shown = shown.filter((s) => s !== worst);
+}
+const line = shown.map((s) => s.text).join(SEP);
+const room = avail - visibleWidth(line) - 3;
+const quip = room >= 12 ? pickQuip(room) : '';
+const quipPosition = vibe?.layout?.quipPosition || 'right';
+if (!quip) process.stdout.write(`${line}\n`);
+else if (quipPosition === 'inline') process.stdout.write(`${line}${SEP}${paint(C.Dim, quip)}\n`);
+else process.stdout.write(`${line}${' '.repeat(Math.max(3, avail - visibleWidth(line) - quip.length))}${paint(C.Dim, quip)}\n`);
