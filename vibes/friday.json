@@ -146,8 +146,14 @@
       "Time to pull. Don't make it weird.",
       "A few commits behind. We should catch up.",
       "You're out of date. Let me bring you up to speed."
+    ],
+    "mail": [
+      "Someone wrote. I read the envelope, not the letter.",
+      "Mail's waiting. It won't answer itself.",
+      "You've got mail. Not the movie. Worse."
     ]
   },
   "layout": { "quipPosition": "right" },
-  "totem": "[>_>]"
+  "totem": "[>_>]",
+  "totemMoods": { "default": "[>_>]", "late": "[-_-]", "hot": "[o_o]", "mail": "[>_<]", "critical": "[x_x]" }
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Grok Build status line** -- `node ~/.moxie/statusline.mjs --runtime grok` under `[ui.status_line] type = "command"`. Reads Grok's `workspace.repo_root`, uses the row width Grok passes in `COLUMNS`, and never writes Claude's rate-limit files.
+- **Model and effort** -- `model.display_name` plus `effort.level` when the client sends them.
+- **Totem moods** -- a vibe's `totemMoods` (`default`, `late`, `hot`, `mail`, `critical`) picks the totem from the session's state; `totemStages` still works without it. The friday vibe ships `[>_>] [-_-] [o_o] [>_<] [x_x]`.
+- **Integrations** (opt-in, vibe `integrations` block): `wireDir` shows the session's Wire name and an unread-mail badge (read-only, cached 10s); `topicalFile` mixes an agent's fresh `{ at, lines[] }` into the quips for four hours. A `mail` quip tag fires while mail waits.
+- **Per-session quip cache** -- side-by-side panes in one project no longer say the same line.
+
+### Fixed
+- **Leaked temp files** -- a rate-limit write whose rename lost to another pane left `<slot>.json.<pid>.tmp` behind (60 found). The temp file is now removed on failure.
+- **Unknown context shows `--%`** -- a payload without `context_window.used_percentage` no longer renders as 0%.
+- **Quip overflow** -- a quip too long for the row is shortened, or dropped when it would leave a stub.
+
 ## v2.2.0 -- Burst Suppression + Grok/WSL Windows hooks (2026-07-28)
 
 ### Added
