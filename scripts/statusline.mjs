@@ -4,10 +4,11 @@
 // Usage:
 //   Claude Code, ~/.claude/settings.json:
 //     "statusLine": { "type": "command", "command": "node ~/.moxie/statusline.mjs", "refreshInterval": 60 }
-//   Grok Build, ~/.grok/config.toml:
+//   Grok Build, ~/.grok/config.toml (Grok runs a command containing a path as one executable,
+//   so the arguments live in a wrapper; on macOS/Linux point at a two-line shell script instead):
 //     [ui.status_line]
 //     type = "command"
-//     command = "node ~/.moxie/statusline.mjs --runtime grok"
+//     command = "C:/Users/<you>/.moxie/statusline-grok.cmd"
 //     refresh_interval = 60
 //
 // Bridge mode (for ccstatusline widget):
@@ -30,10 +31,33 @@
 //   topicalFile   JSON { at, lines[] } written by an agent run: fresh lines join the quip pool
 //   rateLimitDir  where each Claude pane records its subscription usage for a launcher to read
 
-import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, renameSync, readdirSync, unlinkSync } from 'fs';
-import { join } from 'path';
+import { readFileSync, writeFileSync, statSync, mkdirSync, renameSync, readdirSync, unlinkSync, openSync, readSync, fstatSync, closeSync } from 'fs';
+import { join, resolve, dirname } from 'path';
 import { homedir, tmpdir } from 'os';
-import { execSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
+import { fileURLToPath } from 'url';
+
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+/** Background refresh of ahead/behind/dirty for one repo: one `git status`, written atomically,
+ *  then the lock released. Runs detached (`--git-counts`) or in-line under Grok. */
+function refreshCounts(top, out, lock) {
+  const tmp = `${out}.${process.pid}.tmp`;
+  try {
+    // --no-optional-locks: a status line must never take index.lock out from under an agent's commit.
+    const s = execFileSync('git', ['--no-optional-locks', '-C', top, 'status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 15_000 });
+    const ab = /^# branch\.ab \+(\d+) -(\d+)$/m.exec(s);
+    const dirty = s.split(/\r?\n/).some((l) => l && !l.startsWith('#'));
+    writeFileSync(tmp, JSON.stringify({ ahead: ab ? +ab[1] : 0, behind: ab ? +ab[2] : 0, dirty, at: new Date().toISOString() }));
+    renameSync(tmp, out);
+  } catch { try { unlinkSync(tmp); } catch {} }
+  try { unlinkSync(lock); } catch {}
+}
+if (process.argv[2] === '--git-counts') {
+  refreshCounts(process.argv[3], process.argv[4], process.argv[5]);
+  process.exit(0);
+}
 
 const MOXIE_DIR = join(homedir(), '.moxie');
 const VIBE_FILE = join(MOXIE_DIR, 'active.json');
@@ -70,15 +94,20 @@ const WIDE_BMP = [[0x231A, 0x231B], [0x23E9, 0x23EC], [0x23F0, 0x23F0], [0x23F3,
   [0x274E, 0x274E], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797], [0x27B0, 0x27B0], [0x27BF, 0x27BF],
   [0x2B1B, 0x2B1C], [0x2B50, 0x2B50], [0x2B55, 0x2B55]];
 const cellWidth = (s) => {
+  const cps = [...s.replace(/\x1b\[[0-9;]*m/g, '')].map((ch) => ch.codePointAt(0));
   let w = 0;
-  for (const ch of s.replace(/\x1b\[[0-9;]*m/g, '')) {
-    const cp = ch.codePointAt(0);
+  for (let i = 0; i < cps.length; i++) {
+    const cp = cps[i];
     if (cp === 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x0300 && cp <= 0x036F)) continue;
-    w += cp >= 0x1F000 || WIDE_BMP.some(([a, b]) => cp >= a && cp <= b) ? 2 : 1;
+    // A following U+FE0F asks for the emoji form (⚠️), which terminals draw two cells wide.
+    w += cp >= 0x1F000 || cps[i + 1] === 0xFE0F || WIDE_BMP.some(([a, b]) => cp >= a && cp <= b) ? 2 : 1;
   }
   return w;
 };
 const visibleWidth = cellWidth;
+// Text another program wrote (an agent's topical lines, a mail envelope, a session title) loses
+// control characters before it is printed: an escape sequence in it would repaint the terminal.
+const clean = (s) => String(s ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim();
 
 // --- Read stdin JSON ---
 let inputJson = null;
@@ -106,7 +135,11 @@ function claudeCompactLimit(windowSize) {
 
 const cw = inputJson?.context_window ?? {};
 const windowSize = Number.isFinite(cw.context_window_size) ? cw.context_window_size : null;
-let ctxTokens = runtime === 'grok' ? cw.context_tokens : cw.total_input_tokens;
+// Claude: the last request's input (fresh + cache write + cache read) is what the window holds.
+const cu = cw.current_usage && typeof cw.current_usage === 'object' ? cw.current_usage : null;
+let ctxTokens = runtime === 'grok' ? cw.context_tokens
+  : cu ? (cu.input_tokens ?? 0) + (cu.cache_creation_input_tokens ?? 0) + (cu.cache_read_input_tokens ?? 0)
+  : cw.total_input_tokens;
 if (!Number.isFinite(ctxTokens) && Number.isFinite(cw.used_percentage) && windowSize) ctxTokens = cw.used_percentage / 100 * windowSize;
 const compactAt = runtime === 'grok'
   ? (windowSize && Number.isFinite(cw.auto_compact_threshold_percent) ? windowSize * cw.auto_compact_threshold_percent / 100 : windowSize)
@@ -121,30 +154,39 @@ const sessionMin = Math.floor(Number(inputJson?.cost?.total_duration_ms ?? 0) / 
 // --- Rate-limit headroom -> <rateLimitDir>/<slot>.json (Claude only, opt-in) ---
 // A launcher that picks which subscription a new session runs on needs headroom, and headroom
 // is only visible from inside a session that has already talked to the API. So every pane
-// leaves its own numbers on disk for the next launch to read. `rate_limits` is absent until
-// the first API response, and a render with no numbers must NOT blank out numbers an earlier
-// render already wrote — the file's `at` then ages honestly for the reader's staleness rule.
+// leaves its own numbers on disk for the next launch to read.
+//
+// A pane's `rate_limits` are from its own last API response, which for an idle pane can be hours
+// old, and the reader trusts the newest `at`. So a pane writes only when its numbers changed
+// since its own last write (a new response), and never lowers a window's reading for the same
+// reset: within one window usage only rises, so a lower number is someone's stale one. Then
+// `at` is when the reading last moved, and it ages honestly for the reader's staleness rule.
 const tokenSlot = process.env.FRIDAY_TOKEN_SLOT || 'login';
-const rateLimits = runtime === 'claude' ? inputJson?.rate_limits ?? null : null;
-if (integrations.rateLimitDir && runtime === 'claude' && !bridgeMode) {
+const rateLimits = runtime === 'claude' && inputJson?.rate_limits && typeof inputJson.rate_limits === 'object' ? inputJson.rate_limits : null;
+if (integrations.rateLimitDir && runtime === 'claude' && !bridgeMode && sessionId && (rateLimits?.five_hour || rateLimits?.seven_day)) {
   const rlFile = join(integrations.rateLimitDir, `${tokenSlot}.json`);
+  const sigFile = join(tmpdir(), `moxie-rl-${fileSafe(sessionId)}.json`);
+  const sig = JSON.stringify({ slot: tokenSlot, five_hour: rateLimits.five_hour ?? null, seven_day: rateLimits.seven_day ?? null });
   const tmp = `${rlFile}.${process.pid}.tmp`;
   try {
-    let skipWrite = false;
-    if (rateLimits?.five_hour == null) {
-      try { skipWrite = typeof JSON.parse(readFileSync(rlFile, 'utf8'))?.five_hour?.used_percentage === 'number'; } catch {}
-    }
-    if (!skipWrite) {
+    let last = null;
+    try { last = readFileSync(sigFile, 'utf8'); } catch {}
+    if (sig !== last) {
+      let cur = null;
+      try { cur = JSON.parse(readFileSync(rlFile, 'utf8')); } catch {}
+      const higher = (mine, theirs) => mine && theirs?.resets_at === mine.resets_at
+        && Number(theirs.used_percentage) > Number(mine.used_percentage) ? theirs : mine ?? theirs ?? null;
       mkdirSync(integrations.rateLimitDir, { recursive: true });
       writeFileSync(tmp, JSON.stringify({
         slot: tokenSlot,
         session_id: sessionId,
-        five_hour: rateLimits?.five_hour ?? null,
-        seven_day: rateLimits?.seven_day ?? null,
+        five_hour: higher(rateLimits.five_hour, cur?.five_hour),
+        seven_day: higher(rateLimits.seven_day, cur?.seven_day),
         context_pct: Number.isFinite(cw.used_percentage) ? cw.used_percentage : null,
         at: new Date().toISOString(),
       }, null, 2) + '\n');
       renameSync(tmp, rlFile); // atomic on NTFS — a half-written file would read as unknown headroom
+      writeFileSync(sigFile, sig);
     }
   } catch {
     // The status bar never fails over telemetry. A rename that loses to another pane
@@ -193,15 +235,30 @@ function wireLookup(sid) {
   const boxes = [...new Set(readsSeat && me.seat ? [me.name, me.seat] : [me.name])];
   const key = (id, ts, to) => `${id} ${ts} ${String(to).toLowerCase()}`;
   let unread = 0;
+  let newest = null;
   for (const box of boxes) {
     const lines = readLines(join(WIRE_DIR, 'mail', `${sanitize(box)}.jsonl`)).filter((m) => typeof m.id === 'string');
     if (!lines.length) continue;
     const settled = new Set(readLines(join(WIRE_DIR, 'receipts', `${sanitize(box)}.jsonl`))
       .filter((r) => r.kind === 'acked' || ((r.kind === 'body_fetched' || r.kind === 'body_injected') && r.role === 'recipient'))
       .map((r) => key(r.mail, r.at, r.to)));
-    unread += lines.filter((m) => !m.ack && !settled.has(key(m.id, m.ts, m.to))).length;
+    for (const m of lines) {
+      if (m.ack || settled.has(key(m.id, m.ts, m.to))) continue;
+      unread++;
+      if (!newest || String(m.ts) > String(newest.ts)) newest = m;
+    }
   }
-  return { name: me.name, unread };
+  // The envelope of the newest unread line, never its text: the row is on screen during a share.
+  const preview = newest ? { from: clean(newest.from), re: clean(newest.re), kind: clean(newest.kind) } : null;
+  // Other live sessions registered in this same folder, counted by process.
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const here = norm(me.cwd);
+  const pids = new Set();
+  for (const s of sessions) {
+    if (!here || s.sid === sid || s.pid === me.pid || norm(s.cwd) !== here || !pidAlive(s.pid)) continue;
+    pids.add(s.pid);
+  }
+  return { name: clean(me.name), unread, preview, peers: pids.size };
 }
 
 let wire = null;
@@ -221,50 +278,172 @@ if (WIRE_DIR && sessionId && !bridgeMode) {
 }
 const unread = wire?.unread ?? 0;
 
-// --- Git info (cached, 30s TTL, per-project) ---
-const projectDir = inputJson?.workspace?.project_dir || inputJson?.workspace?.repo_root
-  || inputJson?.workspace?.current_dir || inputJson?.cwd || null;
+// --- Git: read the repository's own files ---
+// About 50 panes render every minute, and on Windows each git process costs 100-270ms. Branch,
+// HEAD, upstream and the last reflog entries are plain files, so a render reads them directly
+// (well under a millisecond) and sees a commit or a push on its next render rather than up to
+// 30s late. Only the dirty check and ahead/behind need git itself; see gitCounts.
+const ws = inputJson?.workspace;
+const projectDir = [ws?.project_dir, ws?.repo_root, ws?.current_dir, inputJson?.cwd].find((p) => typeof p === 'string' && p) ?? null;
 const cacheSlug = projectDir ? fileSafe(projectDir) : '_default';
-const cacheFile = join(tmpdir(), `moxie-git-${cacheSlug}.json`);
-const cacheTTL = 30;
 
-let gitInfo = { branch: '', worktree: false, worktreeName: '', ahead: 0, dirty: false, behind: 0 };
-let cacheValid = false;
-
-// Bridge mode reads cache only (no git commands)
-if (existsSync(cacheFile)) {
-  try {
-    const cacheAge = (Date.now() - statSync(cacheFile).mtimeMs) / 1000;
-    if (cacheAge < (bridgeMode ? 60 : cacheTTL)) {
-      gitInfo = JSON.parse(readFileSync(cacheFile, 'utf8'));
-      cacheValid = true;
-    }
-  } catch {}
+function findRepo(start) {
+  let dir = resolve(start);
+  for (;;) {
+    const dot = join(dir, '.git');
+    try {
+      // A .git folder without HEAD is debris, not a repository; git walks past it, so do we.
+      if (statSync(dot).isDirectory()) {
+        if (statSync(join(dot, 'HEAD')).isFile()) return { top: dir, gitDir: dot, commonDir: dot, linked: false };
+        throw new Error('not a repository');
+      }
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, 'utf8'));
+      if (m) {
+        const gitDir = resolve(dir, m[1]);
+        try {
+          // A linked worktree names its shared repository in `commondir`; a submodule has none.
+          return { top: dir, gitDir, commonDir: resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()), linked: true };
+        } catch { return { top: dir, gitDir, commonDir: gitDir, linked: false }; }
+      }
+    } catch {}
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
 }
 
-if (!cacheValid && !bridgeMode) {
-  const git = (args) => execSync(`git ${projectDir ? `-C "${projectDir}" ` : ''}${args}`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-  try { gitInfo.branch = git('branch --show-current'); } catch {}
-  if (!gitInfo.branch) {
-    try {
-      const remoteRef = git('for-each-ref --points-at HEAD --format=%(refname:short) refs/remotes/').split('\n')[0];
-      if (remoteRef) gitInfo.branch = remoteRef.replace(/^origin\//, '');
-    } catch {}
+const SHA = /^[0-9a-f]{40,64}$/;
+function readRef(repo, ref) {
+  for (const d of [repo.gitDir, repo.commonDir]) {
+    try { const v = readFileSync(join(d, ref), 'utf8').trim(); if (SHA.test(v)) return v; } catch {}
   }
-  if (!gitInfo.branch) { try { gitInfo.branch = git('rev-parse --short HEAD'); } catch {} }
-  if (!gitInfo.branch) gitInfo.branch = 'detached';
   try {
-    const toplevel = git('rev-parse --show-toplevel');
-    const dotGit = join(toplevel, '.git');
-    if (toplevel && existsSync(dotGit) && statSync(dotGit).isFile()) {
-      gitInfo.worktree = true;
-      gitInfo.worktreeName = toplevel.split(/[/\\]/).pop();
+    for (const l of readFileSync(join(repo.commonDir, 'packed-refs'), 'utf8').split(/\r?\n/)) {
+      const sp = l.indexOf(' ');
+      if (sp > 0 && l.slice(sp + 1) === ref) return l.slice(0, sp);
     }
   } catch {}
-  try { const n = git('rev-list --count --left-only HEAD...@{upstream}'); if (/^\d+$/.test(n)) gitInfo.ahead = parseInt(n, 10); } catch {}
-  try { gitInfo.dirty = git('status --porcelain').length > 0; } catch {}
-  try { const n = git('rev-list --count --right-only HEAD...@{upstream}'); if (/^\d+$/.test(n)) gitInfo.behind = parseInt(n, 10); } catch {}
-  try { writeFileSync(cacheFile, JSON.stringify(gitInfo)); } catch {}
+  return null;
+}
+
+/** The last line of a reflog, read from its tail: the vault's runs to hundreds of kilobytes. */
+function lastLogLine(file) {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const size = fstatSync(fd).size, len = Math.min(size, 4096);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8').split('\n').filter(Boolean).pop() ?? null;
+  } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch {} }
+}
+const logMessage = (line) => line?.split('\t').slice(1).join('\t') ?? '';
+
+/** refs/remotes/<remote>/<branch> from [branch "<name>"], or null with no upstream configured. */
+function upstreamRef(repo, branch) {
+  try {
+    let inSection = false, remote = null, merge = null;
+    for (const raw of readFileSync(join(repo.commonDir, 'config'), 'utf8').split(/\r?\n/)) {
+      const l = raw.trim();
+      if (l.startsWith('[')) { inSection = l === `[branch "${branch}"]`; continue; }
+      if (!inSection) continue;
+      const m = /^(remote|merge)\s*=\s*(.+)$/.exec(l);
+      if (m?.[1] === 'remote') remote = m[2]; else if (m?.[1] === 'merge') merge = m[2];
+    }
+    if (!remote || !merge?.startsWith('refs/heads/')) return null;
+    const name = merge.slice('refs/heads/'.length);
+    return remote === '.' ? `refs/heads/${name}` : `refs/remotes/${remote}/${name}`;
+  } catch { return null; }
+}
+
+/** Ahead/behind and dirty need git. One `git status` per repo per minute, shared by every pane
+ *  through a cache and a lock. Claude never waits: the pane that takes the lock starts a detached
+ *  refresh and shows the previous counts. Grok kills whatever a run leaves behind, so there the
+ *  pane that takes the lock refreshes in-line, once a minute. */
+const COUNTS_TTL_MS = 60_000;
+function gitCounts(top) {
+  const out = join(tmpdir(), `moxie-gitcounts-${fileSafe(top)}.json`);
+  const lock = `${out}.lock`;
+  let cached = null, age = Infinity;
+  try { cached = JSON.parse(readFileSync(out, 'utf8')); age = Date.now() - statSync(out).mtimeMs; } catch {}
+  if (age > COUNTS_TTL_MS && !bridgeMode) {
+    let mine = false;
+    try { closeSync(openSync(lock, 'wx')); mine = true; } catch {
+      try { if (Date.now() - statSync(lock).mtimeMs > 30_000) { unlinkSync(lock); closeSync(openSync(lock, 'wx')); mine = true; } } catch {}
+    }
+    if (mine) {
+      if (runtime === 'grok') {
+        refreshCounts(top, out, lock);
+        try { cached = JSON.parse(readFileSync(out, 'utf8')); } catch {}
+      } else {
+        try {
+          spawn(process.execPath, [SCRIPT_PATH, '--git-counts', top, out, lock], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        } catch { try { unlinkSync(lock); } catch {} }
+      }
+    }
+  }
+  return { ahead: cached?.ahead ?? 0, behind: cached?.behind ?? 0, dirty: cached?.dirty ?? false };
+}
+
+let gitInfo = { branch: '', worktree: false, head: null, upstream: null, headLog: null, upstreamLog: null, ahead: 0, behind: 0, dirty: false };
+const repo = projectDir ? findRepo(projectDir) : null;
+if (repo) {
+  let headRaw = '';
+  try { headRaw = readFileSync(join(repo.gitDir, 'HEAD'), 'utf8').trim(); } catch {}
+  const branch = /^ref:\s*refs\/heads\/(.+)$/.exec(headRaw)?.[1] ?? null;
+  gitInfo.branch = branch ?? (SHA.test(headRaw) ? headRaw.slice(0, 7) : '');
+  gitInfo.detached = !branch;
+  gitInfo.head = branch ? readRef(repo, `refs/heads/${branch}`) : SHA.test(headRaw) ? headRaw : null;
+  gitInfo.worktree = repo.linked;
+  gitInfo.headLog = lastLogLine(join(repo.gitDir, 'logs', 'HEAD'));
+  const up = branch ? upstreamRef(repo, branch) : null;
+  if (up) {
+    gitInfo.upstream = readRef(repo, up);
+    gitInfo.upstreamLog = lastLogLine(join(repo.commonDir, 'logs', up));
+  }
+  Object.assign(gitInfo, gitCounts(repo.top));
+}
+
+// A detached HEAD (a bisect, a checked-out tag) is nobody's feature branch.
+const offTrunk = !!gitInfo.branch && !gitInfo.detached && !/^(main|master)$/.test(gitInfo.branch);
+// Two sessions in one feature checkout can overwrite each other's files. A trunk checkout (a
+// notes vault, a main clone) is shared on purpose, so it never counts as crowded.
+const crowd = offTrunk && wire?.peers > 0 ? wire.peers + 1 : 0;
+
+// --- Events: the bar notices what just happened (optional, vibe `reactions`) ---
+// Each render compares with what this session saw last time. A new HEAD reflog entry that says
+// `commit` or a new upstream entry that says `update by push`, on a feature branch, or a context
+// that halved, puts one reaction line in the quip slot for a minute. The reflog names the
+// operation, so a checkout, pull, rebase or fetch never reads as a commit or a push. Commits on
+// the trunk are skipped: a vault's auto-commits would make every pane cheer.
+let reaction = '';
+if (sessionId && !bridgeMode) {
+  const stateFile = join(tmpdir(), `moxie-state-${fileSafe(sessionId)}.json`);
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(stateFile, 'utf8')); } catch {}
+  let kind = null;
+  if (prev) {
+    const sameBranch = offTrunk && prev.branch === gitInfo.branch;
+    if (ctxKnown && Number.isFinite(prev.ctx) && prev.ctx >= compactAt * 0.5 && ctxTokens < prev.ctx * 0.5) kind = 'compact';
+    else if (sameBranch && 'headLog' in prev && gitInfo.headLog && gitInfo.headLog !== prev.headLog && /^commit\b/.test(logMessage(gitInfo.headLog))) kind = 'commit';
+    else if (sameBranch && 'upstreamLog' in prev && gitInfo.upstreamLog && gitInfo.upstreamLog !== prev.upstreamLog && logMessage(gitInfo.upstreamLog).startsWith('update by push')) kind = 'push';
+  }
+  let event = prev?.event ?? null;
+  const lines = kind ? vibe?.reactions?.[kind] : null;
+  if (Array.isArray(lines) && lines.length) event = { kind, line: lines[Math.floor(Math.random() * lines.length)], until: Date.now() + 60_000 };
+  if (event && event.until > Date.now()) reaction = event.line; else event = null;
+  const tmp = `${stateFile}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({
+      branch: gitInfo.branch,
+      headLog: gitInfo.headLog,
+      upstreamLog: gitInfo.upstreamLog,
+      // An unknown reading (no API call yet after compaction) keeps the last known one to compare against.
+      ctx: ctxKnown ? ctxTokens : prev?.ctx ?? null,
+      event,
+    }));
+    renameSync(tmp, stateFile);
+  } catch { try { unlinkSync(tmp); } catch {} }
 }
 
 // --- Build active tags ---
@@ -288,6 +467,7 @@ if (sessionMin < 5) activeTags.push('fresh');
 if (gitInfo.dirty) activeTags.push('dirty'); else activeTags.push('clean');
 if (gitInfo.behind > 0) activeTags.push('behind');
 if (unread > 0) activeTags.push('mail');
+if (crowd) activeTags.push('crowded');
 
 // --- Quip pool: tagged vibe quips, plus fresh topical lines (optional) ---
 const TOPICAL_FILE = integrations.topicalFile || process.env.MOXIE_TOPICAL_FILE || null;
@@ -297,7 +477,7 @@ if (TOPICAL_FILE) {
   try {
     const t = JSON.parse(readFileSync(TOPICAL_FILE, 'utf8'));
     if (Array.isArray(t?.lines) && Date.now() - Date.parse(t.at) < TOPICAL_MAX_AGE_MS) {
-      topical = t.lines.filter((l) => typeof l === 'string' && l.trim()).map((l) => l.trim());
+      topical = t.lines.filter((l) => typeof l === 'string').map(clean).filter(Boolean);
     }
   } catch {}
 }
@@ -359,14 +539,16 @@ if (totem && vibe?.totemMoods && typeof vibe.totemMoods === 'object') {
 const showName = vibe?.layout?.showName !== false;
 const head = [showName ? paint(C.Name, agentName) : '', face ? paint(C.Name, face) : ''].filter(Boolean).join(' ');
 
-// Who: Wire name, mail badge.
-const who = wire?.name ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `📬${unread}`)}` : ''}` : '';
+// Who: Wire name, mail badge, and 👥N when N sessions share this feature checkout.
+const who = wire?.name
+  ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `📬${unread}`)}` : ''}${crowd ? ` ${paint(C.Warning, `👥${crowd}`)}` : ''}`
+  : '';
 add([head, who].filter(Boolean).join(' '), 0);
 
 // Topic: the session's title, when it says something the name does not. A vibe whose terminal
 // tabs carry the title turns it off with layout.showTitle: false.
 const title = vibe?.layout?.showTitle === false ? ''
-  : typeof inputJson?.session_name === 'string' ? inputJson.session_name.trim() : '';
+  : typeof inputJson?.session_name === 'string' ? clean(inputJson.session_name) : '';
 if (title && title !== wire?.name) add(paint(C.Dim + C.Italic, title.length > 34 ? `${title.slice(0, 33).trimEnd()}…` : title), 5);
 
 // Context toward compaction: ten cells, then the tokens still free before it fires. The number
@@ -439,10 +621,35 @@ while (shown.length > 1 && rowWidth(shown) > avail) {
   const worst = shown.reduce((a, b) => (b.keep >= a.keep ? b : a));
   shown = shown.filter((s) => s !== worst);
 }
+// The first segment never drops; in a very narrow pane it falls back to the bare face, then nothing.
+if (rowWidth(shown) > avail) shown = face && cellWidth(face) <= avail ? [{ text: paint(C.Name, face), keep: 0 }] : [];
 const line = shown.map((s) => s.text).join(SEP);
 const room = avail - visibleWidth(line) - 3;
-const quip = room >= 12 ? pickQuip(room) : '';
+
+/** Who wrote and about what, shortened to fit: `📬 21322-kobol · or-review v4 +2`. A subject
+ *  that only repeats the sender's issue number gives way to the mail's kind. */
+function mailPreview(room) {
+  const p = wire?.preview;
+  if (!p || unread === 0) return '';
+  const from = p.from || 'someone';
+  const more = unread > 1 ? ` +${unread - 1}` : '';
+  let subject = p.kind === 'needs' ? 'needs you' : p.re && !from.startsWith(`${p.re}-`) ? p.re : p.kind;
+  const bare = `📬 ${from}${more}`;
+  if (subject) {
+    const fixed = cellWidth(`📬 ${from} · ${more}`);
+    if (fixed + cellWidth(subject) > room && room - fixed >= 7) subject = `${[...subject].slice(0, room - fixed - 1).join('').trimEnd()}…`;
+    const full = `📬 ${from} · ${subject}${more}`;
+    if (cellWidth(full) <= room) return full;
+  }
+  return cellWidth(bare) <= room ? bare : '';
+}
+
+// The quip slot: a fresh reaction, then waiting mail, then the rotation.
+let quip = '', quipColor = C.Dim;
+if (reaction && cellWidth(reaction) <= room) { quip = reaction; quipColor = C.Primary; }
+if (!quip) { quip = mailPreview(room); if (quip) quipColor = C.Accent; }
+if (!quip && room >= 12) quip = pickQuip(room);
 const quipPosition = vibe?.layout?.quipPosition || 'right';
 if (!quip) process.stdout.write(`${line}\n`);
-else if (quipPosition === 'inline') process.stdout.write(`${line}${SEP}${paint(C.Dim, quip)}\n`);
-else process.stdout.write(`${line}${' '.repeat(Math.max(3, avail - visibleWidth(line) - cellWidth(quip)))}${paint(C.Dim, quip)}\n`);
+else if (quipPosition === 'inline') process.stdout.write(`${line}${SEP}${paint(quipColor, quip)}\n`);
+else process.stdout.write(`${line}${' '.repeat(Math.max(3, avail - visibleWidth(line) - cellWidth(quip)))}${paint(quipColor, quip)}\n`);

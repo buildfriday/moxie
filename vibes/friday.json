@@ -151,7 +151,16 @@
       "Someone wrote. I read the envelope, not the letter.",
       "Mail's waiting. It won't answer itself.",
       "You've got mail. Not the movie. Worse."
+    ],
+    "crowded": [
+      "👥 Two of us in one worktree. Who's driving?",
+      "Company in this checkout. Mind the files."
     ]
+  },
+  "reactions": {
+    "commit": ["Committed. Look at you.", "✅ In the history now. No take-backs.", "Commit landed. The diff thanks you."],
+    "push": ["🚀 Pushed. It's CI's problem now.", "Out the door. Fingers crossed.", "Pushed. The robots will judge it."],
+    "compact": ["🧽 Compacted. I kept the good bits.", "Fresh memory. What were we doing?", "Trimmed the context. Nothing important. Probably."]
   },
   "layout": { "quipPosition": "right", "showName": false, "showTitle": false },
   "totem": "[>_>]",

@@ -12,7 +12,10 @@
 - **Rate-limit file is opt-in** via `integrations.rateLimitDir` (was a hard-coded `D:/chatter` path that any install would create).
 
 ### Added
-- **Grok Build status line** -- `node ~/.moxie/statusline.mjs --runtime grok` under `[ui.status_line] type = "command"`. Reads Grok's `workspace.repo_root`, uses the row width Grok passes in `COLUMNS`, and never writes Claude's rate-limit files.
+- **Grok Build status line** -- `~/.moxie/statusline-grok.cmd` under `[ui.status_line] type = "command"` (Grok runs a command containing a path as one executable, so `node … --runtime grok` fails with os error 123; `moxie set` installs the wrapper on Windows). Reads Grok's `workspace.repo_root`, uses the row width Grok passes in `COLUMNS`, and never writes Claude's rate-limit files.
+- **Mail preview** -- while mail waits, the quip slot shows its envelope: `📬 21322-kobol · or-review v4 +2`, `needs you` for a `needs` line. Never the text.
+- **Reactions** -- vibe `reactions.{commit,push,compact}`: for a minute after a commit or push on a feature branch (read from the reflog, so a checkout, pull or rebase never counts), or a compaction, the quip slot reacts instead of rotating. Trunk commits are skipped so an auto-committing vault stays quiet.
+- **`👥N`** -- N live Wire sessions registered in this feature checkout. Trunk checkouts are shared on purpose and never count.
 - **Totem moods** -- a vibe's `totemMoods` (`default`, `late`, `hot`, `mail`, `critical`) picks the totem from the session's state; `totemStages` still works without it. The friday vibe ships `[>_>] [-_-] [o_o] [>_<] [x_x]`.
 - **Integrations** (opt-in, vibe `integrations` block): `wireDir` shows the session's Wire name and an unread-mail badge (read-only, cached 10s); `topicalFile` mixes an agent's fresh `{ at, lines[] }` into the quips for four hours. A `mail` quip tag fires while mail waits.
 - **Per-session quip cache** -- side-by-side panes in one project no longer say the same line.
@@ -22,6 +25,10 @@
 - **Leaked temp files** -- a rate-limit write whose rename lost to another pane left `<slot>.json.<pid>.tmp` behind (60 found). The temp file is now removed on failure.
 - **Unknown context shows `--`** -- a payload without context figures no longer renders as 0%.
 - **Quips cut off early** -- the row assumed 30 columns of Claude chrome on the right and cut quips with `…` long before the edge.
+- **Git no longer blocks a render** -- branch, HEAD, upstream and the last reflog entries are read from `.git` files (a render costs ~16ms over Node's own start, was 1.26s every 30s per repo for seven `git` calls). Ahead/behind/dirty come from one `git --no-optional-locks status` per repo per minute, run detached under a lock (in-line under Grok, which kills what a run leaves behind). The old inline `git status` could take `index.lock` out from under an agent's commit.
+- **Idle panes no longer stamp stale rate limits as fresh** -- every render rewrote `<slot>.json` with a new `at`, so whichever idle pane drew last decided a launcher's headroom (seen live: five-hour readings of 1% to 73% within 4.5 minutes). A pane now writes only when its own numbers change, and never lowers a reading for the same reset.
+- **Text from other programs loses control characters** (topical lines, mail envelopes, session titles), so an escape in them cannot repaint the terminal.
+- **Narrow panes and odd payloads** -- the row falls back to the face, then nothing, instead of overflowing; `⚠️`-style emoji count two cells; a non-string workspace path no longer crashes; a detached HEAD is not a feature branch; untracked files count as dirty.
 
 ## v2.2.0 -- Burst Suppression + Grok/WSL Windows hooks (2026-07-28)
 

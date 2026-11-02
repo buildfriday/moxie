@@ -390,6 +390,9 @@ function cmdSet(vibeName) {
   // Copy statusline script (Node.js, cross-platform)
   const slSrc = join(REPO_DIR, 'scripts', 'statusline.mjs');
   if (existsSync(slSrc)) copyFileSync(slSrc, join(MOXIE_DIR, 'statusline.mjs'));
+  // Grok's status line runs a path as one executable, so its arguments ride in a wrapper.
+  const grokSrc = join(REPO_DIR, 'scripts', 'statusline-grok.cmd');
+  if (process.platform === 'win32' && existsSync(grokSrc)) copyFileSync(grokSrc, join(MOXIE_DIR, 'statusline-grok.cmd'));
 
   // Clean up old/legacy scripts from ~/.moxie/
   for (const old of ['statusline.ps1', 'statusline.sh', 'ccbridge.ps1', 'ccbridge.sh', 'ccbridge.mjs']) {
