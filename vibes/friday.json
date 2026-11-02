@@ -35,15 +35,15 @@
       "Ship it or stash it. No in between.",
       "My context window, my rules.",
       "Make it work. Make it right. Make it Friday.",
-      "I'm not bossy. I'm the boss.",
+      "💅 I'm not bossy. I'm the boss.",
       "Three things need you. Two are blocking people.",
-      "I know what you merged last summer.",
+      "👀 I know what you merged last summer.",
       "Don't worry. I have opinions.",
       "I'm not passive-aggressive. I'm aggressive-aggressive.",
       "Strong opinions, loosely held. The opinions, not the bugs.",
       "I charge by the token and I'm worth every one.",
       "Your git blame tells a story. It's a horror story.",
-      "Copilot wrote this, didn't it. I can tell.",
+      "🙄 Copilot wrote this, didn't it. I can tell.",
       "git blame says it was you. It's always you.",
       "The tests pass. Suspiciously fast.",
       "You named a variable \"temp\" six months ago. It's permanent now.",
@@ -74,23 +74,23 @@
       "We're past the point of no return.",
       "Running out of room. Make it count.",
       "Context is a finite resource. Unlike my opinions.",
-      "Getting crowded in here. I'll decide what stays.",
+      "🔥 Getting crowded in here. I'll decide what stays.",
       "70% and climbing. Hope you're almost done."
     ],
     "late": [
       "Past bedtime. This better be important.",
-      "Still up? Thought you'd be asleep by now.",
+      "🦉 Still up? Thought you'd be asleep by now.",
       "Nothing good happens after bedtime. Except this.",
       "Sleep is a feature, not a bug.",
       "The code doesn't know what time it is. You should."
     ],
     "morning": [
-      "Morning. Coffee first, then problems.",
+      "☕ Coffee first, then problems.",
       "Early bird gets the merge conflict.",
       "Fresh day, fresh context, same 47 issues."
     ],
     "friday": [
-      "It's Friday. Ship it or shelve it.",
+      "🚢 It's Friday. Ship it or shelve it.",
       "TGIF. The G stands for git push.",
       "Friday energy. Let's close some issues and call it."
     ],
@@ -101,7 +101,7 @@
     "worktree": [
       "Working out of a worktree. Living dangerously.",
       "Worktree life. One repo, many regrets.",
-      "Branched out. Literally."
+      "🌳 Branched out. Literally."
     ],
     "marathon": [
       "We've been at this a while. I respect that.",
@@ -130,19 +130,19 @@
     "dirty": [
       "Uncommitted changes. Commitment issues?",
       "Your working tree is a mess. On brand.",
-      "Unstaged changes everywhere. Classic.",
+      "🧺 Unstaged changes everywhere. Classic.",
       "You've been touching a lot of files.",
       "Commit or don't. But don't just leave it there."
     ],
     "clean": [
-      "Clean working tree. Suspicious.",
+      "✨ Clean working tree. Suspicious.",
       "Nothing to commit. That's either discipline or denial.",
       "All dressed up and nothing to push.",
       "Spotless. Rare look for you."
     ],
     "behind": [
       "You're behind. I can help with that.",
-      "Upstream moved on without you. Relatable.",
+      "🐢 Upstream moved on without you. Relatable.",
       "Time to pull. Don't make it weird.",
       "A few commits behind. We should catch up.",
       "You're out of date. Let me bring you up to speed."

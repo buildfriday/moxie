@@ -6,7 +6,7 @@
 - **The row is rebuilt around what a session needs to know**, and fits itself to the width the client passes in `COLUMNS` (Claude indents 4; Grok's is the row itself). Segments drop from the least important when the row is narrow; the quip is chosen to fit the room left instead of being cut mid-word.
 - **Context gauge measures toward auto-compaction**, not the whole window: Claude's `autoCompactWindow` setting, Grok's `auto_compact_threshold_percent`. It reads `▰▰▰▰▰▰▰▰▱▱ 63k`: the tokens still free before compaction. A 1M window compacting at 450k used to read 39% when it was 86% of the way there.
 - **Subscription cap shows whichever of five-hour and weekly binds**, `wk 86%`, with its reset (`↺Wed`, `↺7a`) from 90%. A pane launched on a named slot with no reading yet shows `@<slot>`.
-- **Prompt cache**: silent while warm, `cache 7m` in its last ten minutes, `cold 386k` once expired: what the next message re-sends uncached. `refreshInterval` keeps it counting while the pane sits idle.
+- **Prompt cache**: silent while warm, `⏳7m` in its last ten minutes, `🧊386k` once expired: what the next message re-sends uncached. `refreshInterval` keeps it counting while the pane sits idle.
 - **Model is `opus xh`**: family and effort, lowercase. The session's title shows beside its name. The branch shows only off main/master, and drops an issue prefix the session's name already shows (`21308-chuckles` on `21308-single-stop-dossier` shows `single-stop-dossier`).
 - **`layout.showName: false`** hides the agent's name; the totem carries the identity in the agent's colour. **`layout.showTitle: false`** hides the session title for terminals whose tabs already show it. The friday vibe sets both.
 - **Rate-limit file is opt-in** via `integrations.rateLimitDir` (was a hard-coded `D:/chatter` path that any install would create).
@@ -16,6 +16,7 @@
 - **Totem moods** -- a vibe's `totemMoods` (`default`, `late`, `hot`, `mail`, `critical`) picks the totem from the session's state; `totemStages` still works without it. The friday vibe ships `[>_>] [-_-] [o_o] [>_<] [x_x]`.
 - **Integrations** (opt-in, vibe `integrations` block): `wireDir` shows the session's Wire name and an unread-mail badge (read-only, cached 10s); `topicalFile` mixes an agent's fresh `{ at, lines[] }` into the quips for four hours. A `mail` quip tag fires while mail waits.
 - **Per-session quip cache** -- side-by-side panes in one project no longer say the same line.
+- **Emoji signals** -- mail `📬2`, cache countdown `⏳7m`, cold cache `🧊386k`. Row width counts terminal cells, so emoji (two cells) and joiners (none) no longer throw off the fit. The friday vibe opens eleven quips with one.
 
 ### Fixed
 - **Leaked temp files** -- a rate-limit write whose rename lost to another pane left `<slot>.json.<pid>.tmp` behind (60 found). The temp file is now removed on failure.

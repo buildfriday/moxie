@@ -60,7 +60,25 @@ const C = {
   Dim: fg(dimColor), Italic: '\x1b[3m', Reset: '\x1b[0m',
 };
 const paint = (color, text) => `${color}${text}${C.Reset}`;
-const visibleWidth = (s) => s.replace(/\x1b\[[0-9;]*m/g, '').length;
+// Terminal cells, not string length: an emoji takes two cells (📬 is two UTF-16 units, ⏳ is one),
+// and joiners and variation selectors take none. Covers what a status line uses; avoid
+// variation-selector emoji (✉️), where terminals disagree on the width.
+const WIDE_BMP = [[0x231A, 0x231B], [0x23E9, 0x23EC], [0x23F0, 0x23F0], [0x23F3, 0x23F3], [0x25FD, 0x25FE],
+  [0x2614, 0x2615], [0x2648, 0x2653], [0x267F, 0x267F], [0x2693, 0x2693], [0x26A1, 0x26A1], [0x26AA, 0x26AB],
+  [0x26BD, 0x26BE], [0x26C4, 0x26C5], [0x26CE, 0x26CE], [0x26D4, 0x26D4], [0x26EA, 0x26EA], [0x26F2, 0x26F5],
+  [0x26FA, 0x26FA], [0x26FD, 0x26FD], [0x2705, 0x2705], [0x270A, 0x270B], [0x2728, 0x2728], [0x274C, 0x274C],
+  [0x274E, 0x274E], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797], [0x27B0, 0x27B0], [0x27BF, 0x27BF],
+  [0x2B1B, 0x2B1C], [0x2B50, 0x2B50], [0x2B55, 0x2B55]];
+const cellWidth = (s) => {
+  let w = 0;
+  for (const ch of s.replace(/\x1b\[[0-9;]*m/g, '')) {
+    const cp = ch.codePointAt(0);
+    if (cp === 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x0300 && cp <= 0x036F)) continue;
+    w += cp >= 0x1F000 || WIDE_BMP.some(([a, b]) => cp >= a && cp <= b) ? 2 : 1;
+  }
+  return w;
+};
+const visibleWidth = cellWidth;
 
 // --- Read stdin JSON ---
 let inputJson = null;
@@ -302,10 +320,10 @@ function pickQuip(room) {
   try {
     if ((Date.now() - statSync(quipCacheFile).mtimeMs) / 1000 < 45) {
       const cached = JSON.parse(readFileSync(quipCacheFile, 'utf8')).quip || '';
-      if (cached.length <= room) return cached;
+      if (cellWidth(cached) <= room) return cached;
     }
   } catch {}
-  const fits = (list) => list.filter((q) => q.length <= room);
+  const fits = (list) => list.filter((q) => cellWidth(q) <= room);
   const t = fits(topical), p = fits(pool);
   const from = t.length && (!p.length || Math.random() < 0.5) ? t : p;
   const quip = from.length ? from[Math.floor(Math.random() * from.length)] : '';
@@ -342,7 +360,7 @@ const showName = vibe?.layout?.showName !== false;
 const head = [showName ? paint(C.Name, agentName) : '', face ? paint(C.Name, face) : ''].filter(Boolean).join(' ');
 
 // Who: Wire name, mail badge.
-const who = wire?.name ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `✉${unread}`)}` : ''}` : '';
+const who = wire?.name ? `${paint(C.Accent, wire.name)}${unread > 0 ? ` ${paint(C.Warning, `📬${unread}`)}` : ''}` : '';
 add([head, who].filter(Boolean).join(' '), 0);
 
 // Topic: the session's title, when it says something the name does not. A vibe whose terminal
@@ -387,9 +405,9 @@ if (pc && Number.isFinite(pc.expires_at)) {
   const leftMs = pc.expires_at * 1000 - Date.now();
   const recache = Number(pc.recache_tokens_if_cold ?? 0);
   if (leftMs <= 0 || pc.warm === false) {
-    if (recache >= 20_000) add(paint(C.Warning, `cold ${fmtTokens(recache)}`), 2);
+    if (recache >= 20_000) add(paint(C.Warning, `🧊${fmtTokens(recache)}`), 2);
   } else if (leftMs <= 10 * 60_000) {
-    add(paint(C.Accent, `cache ${Math.ceil(leftMs / 60_000)}m`), 2);
+    add(paint(C.Accent, `⏳${Math.ceil(leftMs / 60_000)}m`), 2);
   }
 }
 
@@ -427,4 +445,4 @@ const quip = room >= 12 ? pickQuip(room) : '';
 const quipPosition = vibe?.layout?.quipPosition || 'right';
 if (!quip) process.stdout.write(`${line}\n`);
 else if (quipPosition === 'inline') process.stdout.write(`${line}${SEP}${paint(C.Dim, quip)}\n`);
-else process.stdout.write(`${line}${' '.repeat(Math.max(3, avail - visibleWidth(line) - quip.length))}${paint(C.Dim, quip)}\n`);
+else process.stdout.write(`${line}${' '.repeat(Math.max(3, avail - visibleWidth(line) - cellWidth(quip)))}${paint(C.Dim, quip)}\n`);
