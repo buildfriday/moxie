@@ -196,9 +196,12 @@ if (integrations.rateLimitDir && runtime === 'claude' && !bridgeMode && sessionI
 }
 
 // --- Wire: this session's name and unread mail (optional) ---
-// Mirrors Friday's scripts/src/wire/core.ts read path: a session reads its own box, plus its
-// seat's box when it is the newest live Claude session of that seat (`recipientBoxes`); a line
-// is unread until it carries an `ack` or a settling receipt for that exact line (`readBox`).
+// Mirrors Friday's scripts/src/wire/core.ts read path (`readerEntries`, `readBox`): a session reads
+// the box of every address it has held (`aliases`, else its name), plus its seat's box when it is
+// the newest live Claude session of that seat. In its own boxes it counts only the lines of its tenure
+// (`tenureOf`: from a recycled name's `since`, until a later holder's `names/<name>.json` reservation),
+// and a line stamped `to_sid` only when it is that session's.
+// A line is unread until it carries an `ack` or a settling receipt for that exact line.
 // Read-only: a status render never registers, renames or acknowledges anything.
 const WIRE_DIR = integrations.wireDir || process.env.MOXIE_WIRE_DIR || null;
 const WIRE_TTL = 10;
@@ -232,17 +235,44 @@ function wireLookup(sid) {
     .filter((s) => s.seat === me.seat && s.runtime === 'claude' && pidAlive(s.pid))
     .sort((a, b) => String(a.started).localeCompare(String(b.started)));
   const readsSeat = me.runtime !== 'runner' && (seatPeers.length === 0 || seatPeers[seatPeers.length - 1].sid === sid);
-  const boxes = [...new Set(readsSeat && me.seat ? [me.name, me.seat] : [me.name])];
+  const boxKey = (n) => sanitize(n).toLowerCase();
+  const own = [];
+  for (const n of [...(Array.isArray(me.aliases) ? me.aliases.map((a) => a?.name) : []), me.name]) {
+    if (typeof n === 'string' && !own.some((o) => boxKey(o) === boxKey(n))) own.push(n);
+  }
+  const boxes = own.map((box) => ({ box, own: true }));
+  if (readsSeat && me.seat && !own.some((o) => boxKey(o) === boxKey(me.seat))) boxes.push({ box: me.seat, own: false });
   const key = (id, ts, to) => `${id} ${ts} ${String(to).toLowerCase()}`;
   let unread = 0;
   let newest = null;
-  for (const box of boxes) {
+  // core.ts `tenureOf` + `inTenure`: in a box it holds or held, a session reads the lines of its tenure, from when it
+  // took a recycled name (`floor`); an unstamped line also only until another session reserved the name after it
+  // (a line stamped for this session is its own wherever it landed). A box it never held that another session
+  // holds is not its at all.
+  const tenure = (box) => {
+    const k = boxKey(box);
+    const first = (Array.isArray(me.aliases) ? me.aliases : [])
+      .filter((a) => typeof a?.name === 'string' && typeof a?.since === 'string' && boxKey(a.name) === k)
+      .sort((a, b) => a.since.localeCompare(b.since))[0];
+    let res = null;
+    try { res = JSON.parse(readFileSync(join(WIRE_DIR, 'names', `${k}.json`), 'utf8')); } catch {}
+    const other = res && typeof res.sid === 'string' && res.sid !== sid && typeof res.since === 'string' ? res : null;
+    if (!first) return other ? () => false : null;
+    const floor = first.floor ? first.since : null;
+    const until = other && other.since > first.since ? other.since : null;
+    if (!floor && !until) return null;
+    return (m) => (!floor || String(m.ts) >= floor) && (!!m.to_sid || !until || String(m.ts) < until);
+  };
+  for (const { box, own: isOwn } of boxes) {
     const lines = readLines(join(WIRE_DIR, 'mail', `${sanitize(box)}.jsonl`)).filter((m) => typeof m.id === 'string');
     if (!lines.length) continue;
+    const inTenure = isOwn && me.runtime !== 'runner' ? tenure(box) : null;
     const settled = new Set(readLines(join(WIRE_DIR, 'receipts', `${sanitize(box)}.jsonl`))
       .filter((r) => r.kind === 'acked' || ((r.kind === 'body_fetched' || r.kind === 'body_injected') && r.role === 'recipient'))
       .map((r) => key(r.mail, r.at, r.to)));
     for (const m of lines) {
+      // Another session's line in a box this one holds or held: stamped for it, or sent outside this one's tenure.
+      if (isOwn && ((m.to_sid && m.to_sid !== sid) || (inTenure && !inTenure(m)))) continue;
       if (m.ack || settled.has(key(m.id, m.ts, m.to))) continue;
       unread++;
       if (!newest || String(m.ts) > String(newest.ts)) newest = m;
