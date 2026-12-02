@@ -32,6 +32,7 @@ const DEFAULT_COOLDOWNS = {
   Notification: 2000,
 };
 const DEFAULT_COOLDOWN = 100; // fallback for unknown hooks
+const DEFAULT_RARE_CHANCE = 0.05; // per-prompt roll for a rare bark without its own chance
 const DAEMON_VERSION = '5.1';
 
 // --- Shared state ---
@@ -336,10 +337,15 @@ function handlePlay(hook) {
   }
 
   // --- Rare barks (checked BEFORE regular bark roll) ---
+  // Entries are filenames or { file, chance }; chance defaults to DEFAULT_RARE_CHANCE
   if (hookCfg.rareBarks?.length && hook === 'UserPromptSubmit') {
     const rareCooldown = hookCfg.rareCooldown ?? 300000; // 5 min default
-    if ((!lastRareBark || now - lastRareBark > rareCooldown) && Math.random() < 0.05) {
-      const pick = pickSound('rare', hookCfg.rareBarks);
+    const rares = hookCfg.rareBarks
+      .map(e => typeof e === 'string' ? { file: e } : e)
+      .filter(e => typeof e?.file === 'string');
+    const pick = rares.length ? pickSound('rare', rares.map(e => e.file)) : null;
+    const chance = rares.find(e => e.file === pick)?.chance ?? DEFAULT_RARE_CHANCE;
+    if (pick && (!lastRareBark || now - lastRareBark > rareCooldown) && Math.random() < chance) {
       lastRare = pick;
       lastRareBark = now;
       const fullPath = join(m.packDir, pick);

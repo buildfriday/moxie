@@ -5,6 +5,9 @@
 ### Added
 - **PG mode** -- `moxie pg on|off` skips explicit sounds, quips, and spinner verbs. Packs and vibes tag their own lines with an `explicit` list; duke, unreal, roast, friday, and chronically-online are tagged. Daemon v5.1.
 
+### Fixed
+- **Rare bark crash** -- `rareBarks` entries written as `{ "file", "chance" }` (serious-sam) made the daemon throw and exit on about 1 in 20 prompts. The daemon now accepts filenames or objects and honors each entry's `chance` (default 5%).
+
 ## v2.1.0 -- First-Run Sound Fix (2026-02-16)
 
 ### Fixed
