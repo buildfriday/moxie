@@ -243,6 +243,7 @@ Examples: `stop-1_ring-collect.wav`, `bark-2_hmm.wav`, `send-1_tap.wav`
 | `cooldown` | No | Per-hook minimum ms between plays (prevents audio pile-up) |
 | `barkChance` | No | Probability (0-1) that a bark plays on UserPromptSubmit |
 | `barkCooldown` | No | Minimum ms between barks |
+| `explicit` | No | Filenames to skip when PG mode is on (`moxie pg on`): profanity, crude lines. Tag every file that isn't kid-safe. |
 
 ---
 

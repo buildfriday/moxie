@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // moxie CLI — set vibes, configure Claude Code statusline + spinner verbs + sound hooks.
-// Usage: moxie set <vibe> | moxie list | moxie sounds <on|off|set <pack>> | moxie test-sounds
+// Usage: moxie set <vibe> | moxie list | moxie sounds <on|off|set <pack>> | moxie pg <on|off> | moxie test-sounds
 
 const { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, statSync } = require('fs');
 const { join, resolve, dirname } = require('path');
@@ -104,6 +104,29 @@ function ensureSoundKeeper() {
   if (!existsSync(skExeSrc)) return;
   if (!isNewer(skExeSrc, skExeDest)) return;
   copyDirRecursive(skSrc, skDest);
+}
+
+function readConfig() {
+  return existsSync(CONFIG_FILE) ? readJSON(CONFIG_FILE) : {};
+}
+
+function isPgMode() {
+  return readConfig().pg === true;
+}
+
+// Spinner verbs for Claude settings, minus the vibe's "explicit" lines when PG mode is on
+function vibeSpinnerVerbs(vibe) {
+  const sv = vibe.spinnerVerbs;
+  if (!sv || !Array.isArray(sv.verbs) || !Array.isArray(vibe.explicit) || !isPgMode()) return sv;
+  const explicit = new Set(vibe.explicit);
+  return { ...sv, verbs: sv.verbs.filter(v => !explicit.has(v)) };
+}
+
+function getFileDaemonVersion(path) {
+  try {
+    const m = readFileSync(path, 'utf8').match(/DAEMON_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    return m ? m[1] : null;
+  } catch { return null; }
 }
 
 function installAllPacks() {
@@ -280,6 +303,7 @@ function cmdList() {
     if (active.soundPack) str += ` + ${active.soundPack} sounds`;
     console.log(`\nActive: ${str}`);
   }
+  if (isPgMode()) console.log('PG mode: on');
   console.log();
 }
 
@@ -366,7 +390,7 @@ function cmdSet(vibeName) {
 
   // Update Claude settings
   const settings = getClaudeSettings();
-  settings.spinnerVerbs = vibe.spinnerVerbs;
+  settings.spinnerVerbs = vibeSpinnerVerbs(vibe);
 
   // Statusline
   if (!settings.statusLine || isMoxieStatusLine(settings.statusLine)) {
@@ -554,6 +578,53 @@ function cmdSounds(action, arg) {
       console.error('Usage: moxie sounds <on|off|set <pack>|mute|unmute|keeper <on|off>>');
       process.exit(1);
   }
+}
+
+function cmdPg(action) {
+  if (!action || action === 'status') {
+    console.log(`PG mode: ${isPgMode() ? 'on' : 'off'}`);
+    return;
+  }
+  if (action !== 'on' && action !== 'off') {
+    console.error('Usage: moxie pg <on|off|status>');
+    process.exit(1);
+  }
+
+  ensureDir(MOXIE_DIR);
+  const cfg = readConfig();
+  cfg.pg = action === 'on';
+  writeJSON(CONFIG_FILE, cfg);
+
+  // Installed copies must carry the "explicit" lists and the code that honors them
+  installAllPacks();
+  const slDest = join(MOXIE_DIR, 'statusline.mjs');
+  const slSrc = join(REPO_DIR, 'scripts', 'statusline.mjs');
+  if (existsSync(slDest) && existsSync(slSrc)) copyFileSync(slSrc, slDest);
+  if (existsSync(DAEMON_DEST) && getFileDaemonVersion(DAEMON_DEST) !== getSourceDaemonVersion()) {
+    stopDaemon(); // next hook starts the new daemon
+    copyFileSync(DAEMON_SRC, DAEMON_DEST);
+  }
+
+  // active.json is a snapshot from `moxie set`; refresh its explicit list from the repo vibe
+  if (existsSync(ACTIVE_JSON)) {
+    const active = readJSON(ACTIVE_JSON);
+    const repoVibe = active.name && join(VIBES_DIR, active.name + '.json');
+    if (repoVibe && existsSync(repoVibe)) {
+      const explicit = readJSON(repoVibe).explicit;
+      if (explicit) active.explicit = explicit; else delete active.explicit;
+      writeJSON(ACTIVE_JSON, active);
+    }
+    // Spinner verbs are copied into Claude settings, so rewrite them there
+    const settings = getClaudeSettings();
+    if (settings.spinnerVerbs && active.spinnerVerbs) {
+      settings.spinnerVerbs = vibeSpinnerVerbs(active);
+      saveClaudeSettings(settings);
+    }
+  }
+
+  console.log(action === 'on'
+    ? 'PG mode on: explicit sounds, quips, and spinner verbs are skipped.'
+    : 'PG mode off: all sounds, quips, and spinner verbs are back.');
 }
 
 function cmdDemo(demoArgs) {
@@ -800,6 +871,7 @@ function cmdDoctor() {
   // Muted
   const pauseFile = join(MOXIE_DIR, 'sounds', '.paused');
   console.log(`Muted:         ${health?.muted || existsSync(pauseFile) ? 'Yes' : 'No'}`);
+  console.log(`PG Mode:       ${isPgMode() ? 'On' : 'Off'}`);
 
   // Error info
   if (health?.moxie) {
@@ -833,6 +905,7 @@ switch (cmd) {
   case 'sounds':       cmdSounds(args[0], args[1]); break;
   case 'daemon':       cmdDaemon(args[0]); break;
   case 'demo':         cmdDemo(args); break;
+  case 'pg':           cmdPg(args[0]); break;
   case 'create':       cmdCreate(args[0]); break;
   case 'setup':        cmdSetup(); break;
   case 'doctor':       cmdDoctor(); break;
@@ -858,6 +931,7 @@ Usage:
   moxie sounds unmute        Resume sound playback
   moxie sounds keeper on     Enable Sound Keeper (WASAPI warm, default)
   moxie sounds keeper off    Disable Sound Keeper (for drivers that don't need it)
+  moxie pg on|off            Kid-friendly mode: skip explicit sounds, quips, and verbs
   moxie daemon start         Start sound daemon in background
   moxie daemon stop          Stop sound daemon
   moxie daemon status        Show daemon health + recent plays

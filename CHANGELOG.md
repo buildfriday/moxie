@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **PG mode** -- `moxie pg on|off` skips explicit sounds, quips, and spinner verbs. Packs and vibes tag their own lines with an `explicit` list; duke, unreal, roast, friday, and chronically-online are tagged. Daemon v5.1.
+
 ## v2.1.0 -- First-Run Sound Fix (2026-02-16)
 
 ### Fixed

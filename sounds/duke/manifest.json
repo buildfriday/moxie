@@ -1,6 +1,7 @@
 {
   "pack": "duke",
   "version": 5,
+  "explicit": ["bark-1_blow-it-out.wav", "bark-2_suck-it-down.wav", "bark-3_bitchin.wav", "notification-2_damn.wav", "notification-3_holy-shit.wav"],
   "hooks": {
     "SessionStart": {
       "files": [

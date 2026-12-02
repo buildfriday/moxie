@@ -271,11 +271,12 @@ The format:
   },
   "layout": {
     "quipPosition": "right"
-  }
+  },
+  "explicit": ["Quips or verbs to hide in PG mode"]
 }
 ```
 
-The `layout` field is optional. Set `quipPosition` to `"inline"` for compact display, or omit the field entirely for default right-aligned quips.
+The `layout` field is optional. List any quip or spinner verb that isn't kid-safe in `explicit` so [PG mode](#pg-mode) can skip it. Set `quipPosition` to `"inline"` for compact display, or omit the field entirely for default right-aligned quips.
 
 Colors are 256-color ANSI codes. Preview in your terminal:
 ```bash
@@ -458,6 +459,24 @@ moxie daemon status        # Show daemon health + recent plays
 moxie test-sounds          # (deprecated -- use moxie demo)
 moxie list                 # Shows vibes + sound packs
 ```
+
+#### PG Mode
+
+```bash
+moxie pg on                # Skip explicit sounds, quips, and spinner verbs
+moxie pg off               # Bring them back
+moxie pg                   # Show current setting
+```
+
+PG mode hides profanity and crude lines (for example duke's "Holy shit" and "Bitchin'", roast's "Unfucking this") so moxie is safe with kids around. Cartoon game violence such as Halo's "Double kill" stays. The rest of each pack and vibe keeps working.
+
+Packs and vibes mark their own lines with an `explicit` list. In a sound pack's `manifest.json` it lists filenames; in a vibe it lists quip and spinner-verb strings:
+
+```json
+"explicit": ["Unfucking this", "I've got balls of steel."]
+```
+
+The setting is stored as `"pg": true` in `~/.moxie/config.json`.
 
 #### Silent Mode (`MOXIE_SILENT`)
 

@@ -1,6 +1,7 @@
 {
   "pack": "unreal",
   "version": 5,
+  "explicit": ["notification-2_holyshit.wav"],
   "hooks": {
     "SessionStart": {
       "files": [

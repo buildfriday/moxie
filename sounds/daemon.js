@@ -32,7 +32,7 @@ const DEFAULT_COOLDOWNS = {
   Notification: 2000,
 };
 const DEFAULT_COOLDOWN = 100; // fallback for unknown hooks
-const DAEMON_VERSION = '5.0';
+const DAEMON_VERSION = '5.1';
 
 // --- Shared state ---
 let manifestCache = null; // { manifest, packDir, mtime }
@@ -86,6 +86,27 @@ function getSoundKeeperEnabled() {
 function loadConfig() {
   try { return JSON.parse(readFileSync(CONFIG_FILE, 'utf8')); }
   catch { return {}; }
+}
+
+function isPgMode() {
+  return loadConfig().pg === true;
+}
+
+// PG mode: drop every file the manifest lists under "explicit" from all hook pools.
+const POOL_KEYS = ['files', 'clicks', 'barks', 'rareBarks', 'escalation', 'annoyedBarks'];
+function stripExplicit(manifest) {
+  const explicit = new Set(manifest.explicit || []);
+  if (explicit.size === 0) return manifest;
+  const keep = e => !explicit.has(typeof e === 'string' ? e : e?.file);
+  const hooks = {};
+  for (const [name, cfg] of Object.entries(manifest.hooks || {})) {
+    const out = { ...cfg };
+    for (const key of POOL_KEYS) {
+      if (Array.isArray(cfg[key])) out[key] = cfg[key].filter(keep);
+    }
+    hooks[name] = out;
+  }
+  return { ...manifest, hooks };
 }
 
 function loadTuning() {
@@ -198,11 +219,14 @@ function loadManifest() {
 
   try {
     const mtime = statSync(manifestFile).mtimeMs;
-    if (manifestCache && manifestCache.packDir === packDir && manifestCache.mtime === mtime) {
+    const pg = isPgMode();
+    if (manifestCache && manifestCache.packDir === packDir && manifestCache.mtime === mtime &&
+        manifestCache.pg === pg) {
       return manifestCache;
     }
-    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
-    manifestCache = { manifest, packDir, pack, mtime };
+    let manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    if (pg) manifest = stripExplicit(manifest);
+    manifestCache = { manifest, packDir, pack, mtime, pg };
     return manifestCache;
   } catch { return null; }
 }
@@ -480,6 +504,7 @@ function createServer(port) {
         uptime: Math.round((Date.now() - startTime) / 1000),
         pack: m ? m.pack : null,
         muted: existsSync(PAUSE_FILE),
+        pg: m ? m.pg : isPgMode(),
         soundKeeper: !!soundKeeperProc,
         soundKeeperPid: soundKeeperProc?.pid || null,
         soundKeeperEnabled: getSoundKeeperEnabled(),

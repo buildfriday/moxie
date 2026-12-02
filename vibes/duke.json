@@ -2,6 +2,7 @@
   "name": "duke",
   "description": "Hail to the king, baby.",
   "version": "1.0",
+  "explicit": ["I've got balls of steel.", "Damn, I'm good."],
   "agent": {
     "name": "Duke",
     "nameColor": "196"

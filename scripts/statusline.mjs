@@ -23,6 +23,16 @@ const VIBE_FILE = join(MOXIE_DIR, 'active.json');
 let vibe = null;
 try { vibe = JSON.parse(readFileSync(VIBE_FILE, 'utf8')); } catch {}
 
+// PG mode: drop quips the vibe lists under "explicit"
+let pgMode = false;
+try { pgMode = JSON.parse(readFileSync(join(MOXIE_DIR, 'config.json'), 'utf8')).pg === true; } catch {}
+const explicitQuips = new Set(pgMode && Array.isArray(vibe?.explicit) ? vibe.explicit : []);
+if (explicitQuips.size && vibe?.quips) {
+  for (const key of Object.keys(vibe.quips)) {
+    if (Array.isArray(vibe.quips[key])) vibe.quips[key] = vibe.quips[key].filter(q => !explicitQuips.has(q));
+  }
+}
+
 let agentName = 'Claude';
 let nameColorCode = '44';
 let primaryColor = '44';
@@ -196,6 +206,8 @@ if (existsSync(quipCacheFile)) {
       const cached = JSON.parse(readFileSync(quipCacheFile, 'utf8'));
       quip = cached.quip || '';
       quipCacheValid = true;
+      // PG mode turned on while an explicit quip was cached: pick again
+      if (explicitQuips.has(quip)) { quip = ''; quipCacheValid = false; }
     }
   } catch {}
 }

@@ -2,6 +2,7 @@
   "name": "roast",
   "description": "You asked for this.",
   "version": "1.0",
+  "explicit": ["Unfucking this"],
   "agent": {
     "name": "Your Intern",
     "nameColor": "204"

@@ -176,10 +176,33 @@ function ensurePackInstalled(packName, sourceDir) {
   }
 }
 
+function isPgMode() {
+  try { return JSON.parse(readFileSync(join(MOXIE_DIR, 'config.json'), 'utf8')).pg === true; }
+  catch { return false; }
+}
+
+// PG mode: drop files the manifest lists under "explicit" (mirrors daemon.js stripExplicit)
+function stripExplicit(manifest) {
+  const explicit = new Set(manifest.explicit || []);
+  if (explicit.size === 0) return manifest;
+  const keep = e => !explicit.has(typeof e === 'string' ? e : e?.file);
+  const hooks = {};
+  for (const [name, cfg] of Object.entries(manifest.hooks || {})) {
+    const out = { ...cfg };
+    for (const key of ['files', 'clicks', 'barks', 'rareBarks', 'escalation', 'annoyedBarks']) {
+      if (Array.isArray(cfg[key])) out[key] = cfg[key].filter(keep);
+    }
+    hooks[name] = out;
+  }
+  return { ...manifest, hooks };
+}
+
 function loadPackManifest(packDir) {
   const mf = join(packDir, 'manifest.json');
   if (!existsSync(mf)) return null;
-  try { return JSON.parse(readFileSync(mf, 'utf8')); } catch { return null; }
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(mf, 'utf8')); } catch { return null; }
+  return isPgMode() ? stripExplicit(manifest) : manifest;
 }
 
 function getActivePack() {

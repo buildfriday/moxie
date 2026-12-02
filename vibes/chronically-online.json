@@ -2,6 +2,7 @@
   "name": "chronically-online",
   "description": "no thoughts, head empty",
   "version": "1.0",
+  "explicit": ["Shitposting"],
   "agent": { "name": "Unhinged", "nameColor": "201" },
   "palette": { "primary": "201", "accent": "51", "warning": "46", "dim": "141" },
   "spinnerVerbs": {
